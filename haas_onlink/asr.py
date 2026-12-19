@@ -1,0 +1,115 @@
+"""ASR engine wrapper around the official Haas ONNX code (streaming sessions only)."""
+
+from __future__ import annotations
+
+import logging
+import sys
+import time
+from pathlib import Path
+from typing import Protocol
+
+import numpy as np
+
+log = logging.getLogger("haas_onlink.asr")
+
+
+class AsrSession(Protocol):
+    def push(self, audio: np.ndarray) -> None: ...
+    def process(self) -> None: ...
+    @property
+    def text(self) -> str: ...
+    def flush(self) -> str: ...
+
+
+class AsrEngine(Protocol):
+    def load(self) -> None: ...
+    def warmup(self) -> None: ...
+    def new_session(self) -> AsrSession: ...
+
+
+class _StreamSession:
+    def __init__(self, session):
+        self._s = session
+
+    def push(self, audio: np.ndarray) -> None:
+        self._s.push(np.asarray(audio, dtype=np.float32))
+
+    def process(self) -> None:
+        while self._s.ready():
+            self._s.step()
+
+    @property
+    def text(self) -> str:
+        return self._s.text
+
+    def flush(self) -> str:
+        return self._s.flush()
+
+
+class HaasStreamEngine:
+    """Never calls tr.transcribe(): that would load the offline encoder (double memory)."""
+
+    def __init__(
+        self,
+        haas_root: str,
+        model_dir: str,
+        mode: str = "intended",
+        vocabulary: list[str] | None = None,
+        vocab_alpha: float = 0.0,
+        threads: int = 0,
+    ):
+        self.haas_root = Path(haas_root).expanduser()
+        self.model_dir = Path(model_dir).expanduser()
+        self.threads = threads
+        self.mode = mode
+        self.vocab_entries = list(vocabulary or [])
+        self.vocab_alpha = vocab_alpha
+        self._vocab = None
+        self._tr = None
+
+    def load(self) -> None:
+        asr_dir = self.haas_root / "Haas-ASR"
+        if not asr_dir.is_dir():
+            raise FileNotFoundError(f"Haas-ASR folder not found: {asr_dir}")
+        if not self.model_dir.is_dir():
+            raise FileNotFoundError(f"model folder not found: {self.model_dir}")
+        if str(asr_dir) not in sys.path:
+            sys.path.insert(0, str(asr_dir))
+        t0 = time.perf_counter()
+        from ondevice.onnx.run import OnnxTranscriber
+
+        self._tr = OnnxTranscriber(self.model_dir, threads=self.threads or None)
+        log.info(
+            "model loaded in %.2fs (providers %s, threads %s)",
+            time.perf_counter() - t0, self._tr.providers, self.threads or "default",
+        )
+        self._vocab = self._build_vocabulary()
+
+    def _build_vocabulary(self):
+        """Invalid entries never stop the app: log and run without the vocabulary."""
+        if not self.vocab_entries:
+            return None
+        try:
+            from ondevice.onnx.boosting import Vocabulary
+
+            vocab = Vocabulary.parse(self.vocab_entries, alpha=self.vocab_alpha or None)
+            log.info("custom vocabulary: %d words (alpha %.2f)", len(vocab.words), vocab.alpha)
+            return vocab
+        except Exception:
+            log.exception("custom vocabulary is invalid; continuing without it")
+            return None
+
+    def new_session(self) -> AsrSession:
+        if self._tr is None:
+            raise RuntimeError("engine not loaded")
+        return _StreamSession(
+            self._tr.make_stream_session(mode=self.mode, vocabulary=self._vocab)
+        )
+
+    def warmup(self) -> None:
+        t0 = time.perf_counter()
+        s = self.new_session()
+        s.push(np.zeros(16000, dtype=np.float32))
+        s.process()
+        s.flush()
+        log.info("warmup done in %.2fs", time.perf_counter() - t0)

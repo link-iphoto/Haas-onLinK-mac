@@ -1,0 +1,46 @@
+# Models and large local assets
+models/
+*.onnx
+*.bin
+*.gguf
+*.safetensors
+*.nemo
+
+# Local environments and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build outputs
+build/
+dist/
+out/
+target/
+bin/
+obj/
+
+# Logs and personal data
+logs/
+*.log
+recordings/
+transcripts/
+voiceprints/
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.opus
+
+# Local settings
+.env
+*.local.json
+config.local.*
+
+# Personal config (vocabulary etc.) stays local
+config.toml
+
+# Personal correction data
+data/

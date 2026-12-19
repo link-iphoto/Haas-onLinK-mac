@@ -1,0 +1,62 @@
+# Haas-onLinK 設定ファイル(例)
+# 使うときは config.toml という名前でコピーして編集する。
+# config.toml が無い場合は、ここに書いてある既定値で動く。
+# パスの先頭の ~ はホームフォルダ。
+
+# Haas-ja-v1.5 ONNX セットアップのルート(Haas-ASR フォルダがある場所)
+haas_root = "~/AI_Work/Haas-onLinK-mac/Haas-ja-v1.5-ONNX-test"
+
+# INT8 モデルのフォルダ
+model_dir = "~/AI_Work/Haas-onLinK-mac/Haas-ja-v1.5-ONNX-test/models/Haas-ja-v1.5-int8"
+
+# 認識モード: "intended"(整形された文章) または "verbatim"(話した通り)
+mode = "intended"
+
+# 認識に使う CPU のスレッド数。Apple M6 では 6 が最速だった(0 = Haas の既定)
+threads = 6
+
+# 使うマイクの名前(一部でよい)。"" ならシステムの既定の入力
+# 名前の一覧は .venv/bin/python scripts/mic_check.py --list で出る
+input_device = ""
+
+# 録音に使うキー: "right_command"(右Command) または "right_option"(右Option)
+hold_key = "right_command"
+
+# 録音キーを押した瞬間に録音を始める(押している間だけ録音。離すと入力)。
+# 押していた時間がこのミリ秒未満なら「タップ」とみなし、録音を捨てて何も入力しない(100〜500)
+tap_ms = 250
+
+# 録音キーを素早く2回タップするとハンズフリー録音。1回目を離してから2回目を押すまでの許容時間(150〜800ms)
+double_tap_ms = 350
+
+# 最大録音時間(秒)。超えると自動停止して挿入する
+max_record_seconds = 300
+
+# リアルタイム挿入中に書き換えのために送る Backspace の上限。超えたら追記のみ
+max_backspace = 10
+
+# 状態パネルの位置: "bottom-center" / "bottom-left" / "bottom-right" / "top-center"
+panel_position = "bottom-center"
+
+# true にすると認識した文章をログへ書く(既定は書かない)
+log_text = false
+
+# カスタム語彙。認識させたい固有名詞や略語を「表記=読み」で並べる(読みは「,」で複数可)
+# 読みを書かない場合は表記そのままで登録される。人名など誤変換されやすい語は、
+# 間違って出る表記も読みに入れると効きやすい(例: "ゴウ=ごう,号")
+# 自分用の語彙は config.toml(git管理外)に書く。例:
+# vocabulary = ["IME=アイエムイー", "Haas-onLinK=ハースオンリンク"]
+vocabulary = []
+
+# 語彙を優先する強さ。0 = 自動(登録数から決まる)。効きが弱ければ 3〜5 に上げる
+vocab_alpha = 0.0
+
+# 訂正(録音中に右Shiftを押しながら「表情じゃなくて表示」のように話すと直る)
+# 録音を止めたあと、この秒数以内なら直前の結果も直せる(0〜300、0で無効)
+correction_window_seconds = 30
+
+# 訂正を反映するために送る Backspace の上限(10〜200)
+correction_max_backspace = 40
+
+# true にすると訂正を data/corrections.jsonl に記録し、語彙の候補を data/vocabulary_candidates.json に溜める
+correction_log = true
