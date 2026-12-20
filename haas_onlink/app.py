@@ -12,9 +12,11 @@ import fcntl
 import logging
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
+import unicodedata
 
 from .config import PROJECT_ROOT, Config, load_config
 from .logging_setup import LOG_DIR, setup_logging
@@ -23,6 +25,26 @@ log = logging.getLogger("haas_onlink.app")
 
 KEY_LABELS = {"right_command": "右Command", "right_option": "右Option", "right_control": "右Control"}
 TAP_WATCHDOG_SECONDS = 1.0
+
+
+def display_width(text: str) -> int:
+    """Terminal columns: East Asian wide/full-width characters take two."""
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
+def fit_tail(text: str, cols: int) -> str:
+    """The end of `text` that fits in `cols` columns, with a leading … when cut."""
+    text = text.replace("\n", " ")
+    if display_width(text) <= cols:
+        return text
+    out, w = [], 1  # 1 column for the …
+    for c in reversed(text):
+        cw = display_width(c)
+        if w + cw > cols:
+            break
+        out.append(c)
+        w += cw
+    return "…" + "".join(reversed(out))
 
 
 class ConsoleNotifier:
@@ -50,8 +72,9 @@ class ConsoleNotifier:
         self._line(f"[{state}] {message}", False)
 
     def set_text(self, text: str) -> None:
-        shown = text if len(text) <= 60 else "…" + text[-60:]
-        self._line(f"  » {shown}", True)
+        # The rewritten line must never wrap: \r only returns to the start of the last line.
+        cols = shutil.get_terminal_size((80, 24)).columns
+        self._line("  » " + fit_tail(text, max(10, cols - 6)), True)
 
     def set_last_result(self, text: str) -> None:
         self.last_result = text

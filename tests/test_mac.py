@@ -278,3 +278,13 @@ def test_right_control_as_hold_key():
     ]
     assert kinds(t.translate(Q.kCGEventFlagsChanged, 62, 0, 0)) == [(RCTRL_UP, False, False)]
     assert app.KEY_LABELS["right_control"] == "右Control"
+
+
+def test_fit_tail_never_exceeds_columns():
+    s = "ちゃんと文字入ってる、いけるいける。順調やね。abc"
+    for cols in (10, 21, 40, 200):
+        out = app.fit_tail(s, cols)
+        assert app.display_width(out) <= cols
+        assert out.endswith("abc")
+    assert app.fit_tail("短い", 10) == "短い"
+    assert app.display_width("あa") == 3
