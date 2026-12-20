@@ -277,8 +277,14 @@ def _menu_target_class():
             if fn is not None:
                 try:
                     fn()
-                except Exception:
-                    log.exception("menu action failed")
+                except Exception as e:
+                    log.exception("menu action failed: %s", sender.title())
+                    on_error = self.handlers.get("error")
+                    if on_error is not None:  # never fail silently: show it on screen too
+                        try:
+                            on_error(str(sender.title()), e)
+                        except Exception:
+                            log.exception("menu error report failed")
 
         def menuNeedsUpdate_(self, menu):
             fn = self.handlers.get("refresh")
@@ -295,12 +301,14 @@ class StatusIcon:
     """Menu bar icon and its menu. items: [(title, callable) or None for a separator, or
     (VOCAB_MENU_TITLE, (get_alpha, set_alpha)) for the "語彙の効き" submenu]."""
 
-    def __init__(self, items: list, key_label: str):
+    def __init__(self, items: list, key_label: str, on_error=None):
         from AppKit import NSMenu, NSMenuItem, NSSquareStatusItemLength, NSStatusBar
+
+        self._on_error = on_error  # (menu title, exception) -> None
 
         self._key = key_label
         self._item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSSquareStatusItemLength)
-        handlers = {}
+        handlers = {"error": on_error}
         menu = NSMenu.alloc().init()
         menu.setAutoenablesItems_(False)
         target = _menu_target_class().alloc().initWithHandlers_(handlers)
@@ -327,7 +335,7 @@ class StatusIcon:
         """Radio-style submenu; checks are rebuilt each time it opens (menuNeedsUpdate:)."""
         from AppKit import NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem
 
-        handlers: dict = {}
+        handlers: dict = {"error": self._on_error}
         target = _menu_target_class().alloc().initWithHandlers_(handlers)
         sub = NSMenu.alloc().initWithTitle_(title)
         sub.setAutoenablesItems_(False)

@@ -207,7 +207,7 @@ def main(argv=None) -> int:
         def open_misdict() -> None:
             win = refs.get("misdict_window")
             if win is None:
-                win = refs["misdict_window"] = MisdictWindow(misdict, lambda: refs["controller"].recent_results())
+                win = refs["misdict_window"] = MisdictWindow(misdict, lambda: refs["controller"].recent_results)
             win.show()
 
         def get_strength() -> float:
@@ -244,6 +244,7 @@ def main(argv=None) -> int:
                 ("終了", lambda: nsapp.terminate_(None)),
             ],
             key_label,
+            on_error=lambda title, e: refs["hub"].set_state("error", f"⚠ 「{title}」に失敗しました: {e}(ログ: {LOG_DIR})"),
         )
         panel = Panel(cfg.panel_position)
         hub = UiHub(panel, icon, echo=lambda st, msg: print(f"[{st}] {msg}", flush=True))

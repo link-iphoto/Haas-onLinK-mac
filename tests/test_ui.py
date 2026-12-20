@@ -140,3 +140,28 @@ def test_misdict_window_register_and_delete(tmp_path):
     assert store.entries() == [] and w.rows == []
     w._win.close()
     assert not w.is_open
+
+
+def test_menu_errors_are_reported_on_screen():
+    from AppKit import NSApplication
+
+    NSApplication.sharedApplication()
+    errors = []
+
+    def boom():
+        raise TypeError("x")
+
+    icon = ui.StatusIcon([("誤変換辞書…", boom)], "右Control", on_error=lambda t, e: errors.append((t, str(e))))
+    try:
+        item = icon._item.menu().itemAtIndex_(0)
+        icon._target.fire_(item)
+        assert errors == [("誤変換辞書…", "x")]
+    finally:
+        icon.remove()
+
+
+def test_recent_results_is_a_property():
+    """The dictionary window reads controller.recent_results without calling it."""
+    from haas_onlink.controller import Controller
+
+    assert isinstance(Controller.__dict__["recent_results"], property)
