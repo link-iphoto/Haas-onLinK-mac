@@ -3,6 +3,8 @@
 この Mac の中だけで動く、日本語の音声入力アプリです。**キーを押している間だけ録音し、離すと文字が入ります。**
 音声も文字起こしの結果も外へ送りません。インターネット接続も、利用料もいりません。
 
+> ※ Haas-onLinK は個人が作った**非公式**のアプリです。Haas-ja-v1.5 / Haas-ASR を開発した third-intelligence とは関係がありません。
+
 - 認識エンジン:[Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5)(third-intelligence、Apache License 2.0)の ONNX INT8 版をアプリに同梱
 - 対応:**Apple シリコン(M1 以降)の Mac、macOS 14 以降**
 - 大きさ:ダウンロード約 800MB、インストール後 約 1GB
