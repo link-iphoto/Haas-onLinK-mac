@@ -200,11 +200,13 @@ ROWS = [
 AX_STEPS = (
     "アクセシビリティの手順(システム設定では「システムとアプリの保護の上書き」):\n"
     "① [設定を開く] を押し、一覧の左下の「+」を押します。\n"
-    "② 「制御できるアプリを選択」と出たら、左下の「システム保護を上書き」を押します。"
-    "(「アプリを選択」の方では、設定されずに戻ってしまいます)\n"
-    "③ 赤い確認画面が出ます。macOS がどのアプリにも出す決まった画面で、「写真」「ウェブサイト」なども並びますが、"
-    "Haas-onLinK が使うのは録音した文字をカーソルの位置に入れることだけです。何も読み取らず、外へも送りません。\n"
-    "④ 5つの「OK」を上から順に押し、いちばん下の「システムとアプリの保護の上書きを許可」を押して、パスワードを入れます。"
+    "② アプリを選ぶ画面で「アプリケーション」の「Haas-onLinK」を選び、「開く」を押します。\n"
+    "③ 「“Haas-onLinK” が制御できるアプリを選択」と出たら、左下の「システム保護を上書き」を押します。"
+    "(右下の「アプリを選択」は決まったアプリにだけ入力できる設定で、どこにでも入力する音声入力には向きません)\n"
+    "④ 赤い確認画面が出ます。macOS がこの種類のアプリすべてに出す決まった画面で、「写真」「ウェブサイト」なども"
+    "並びますが、Haas-onLinK が使うのは録音した文字をカーソルの位置に入れることだけです。何も読み取らず、外へも送りません。\n"
+    "⑤ 5つの「OK」を上から順に押し、いちばん下の「システムとアプリの保護の上書きを許可」を押して、パスワードを入れます。\n"
+    "一覧に「Haas-onLinK」が出ていれば完了です。"
 )
 
 
@@ -233,7 +235,7 @@ class PermissionWindow:
             NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskTitled,
         )
 
-        W, H = 640, 560
+        W, H = 640, 590
         self._target = t = _target_class().alloc().initWithOwner_(self)
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, W, H), NSWindowStyleMaskTitled | NSWindowStyleMaskClosable, NSBackingStoreBuffered, False
@@ -276,8 +278,8 @@ class PermissionWindow:
             button("設定を開く", W - 20 - 110, y + 4, 110, actions[key])
             y -= 56
             if key == "ax":
-                self._ax_steps = label(AX_STEPS, 32, y - 92, W - 52, 128, size=11, wrap=True)
-                y -= 132
+                self._ax_steps = label(AX_STEPS, 32, y - 132, W - 52, 168, size=11, wrap=True)
+                y -= 162
         from AppKit import NSBox, NSButtonTypeSwitch
 
         sep = NSBox.alloc().initWithFrame_(NSMakeRect(20, y + 40, W - 40, 1))
