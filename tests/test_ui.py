@@ -111,3 +111,32 @@ def test_hub_last_result():
     hub, _, _ = make_hub()
     hub.set_last_result("結果")
     assert hub.last_result == "結果"
+
+
+def test_misdict_window_register_and_delete(tmp_path):
+    from AppKit import NSApplication, NSIndexSet
+
+    from haas_onlink.misdict import MisrecognitionStore
+    from haas_onlink.misdict_window import MisdictWindow
+
+    NSApplication.sharedApplication()
+    store = MisrecognitionStore(tmp_path / "m.json")
+    w = MisdictWindow(store, lambda: ["今日はタッチ悪い天気", "二行目\nの続き"])
+    w._build()  # not shown on screen
+    w.refresh()
+    assert w._recent.string() == "今日はタッチ悪い天気\n二行目 の続き"
+    w._recent.setSelectedRange_((3, 5))
+    w.use_selection()
+    assert w._wrong.stringValue() == "タッチ悪い" and w._right.stringValue() == ""
+    w._right.setStringValue_("たち悪い")
+    w.add()
+    assert store.entries() == [("タッチ悪い", "たち悪い")] and w.rows == ["タッチ悪い → たち悪い"]
+    w._wrong.setStringValue_("同じ")
+    w._right.setStringValue_("同じ")
+    w.add()
+    assert w._err.stringValue() and len(store.entries()) == 1
+    w._table.selectRowIndexes_byExtendingSelection_(NSIndexSet.indexSetWithIndex_(0), False)
+    w.delete()
+    assert store.entries() == [] and w.rows == []
+    w._win.close()
+    assert not w.is_open

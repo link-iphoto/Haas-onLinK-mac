@@ -14,6 +14,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PANEL_POSITIONS = ("bottom-center", "bottom-left", "bottom-right", "top-center")
 HOLD_KEYS = ("right_command", "right_option", "right_control")
 
+# Remote-desktop clients (app name or bundle ID, exact match, case ignored). Names and IDs are the
+# publicly known ones; none of these apps was installed on the development Mac to check against.
+DEFAULT_PASSTHROUGH_APPS = [
+    "Windows App", "Microsoft Remote Desktop", "com.microsoft.rdc.macos",
+    "Jump Desktop", "com.p5sys.jump.mac.viewer",
+    "Screens 5", "com.edovia.screens5.mac",
+    "RustDesk", "com.carriez.rustdesk",
+    "AnyDesk", "com.philandro.anydesk",
+    "TeamViewer", "com.teamviewer.TeamViewer",
+    "Parsec", "tv.parsec.www",
+    "Splashtop Business", "Splashtop Personal",
+    "Moonlight", "com.moonlight-stream.Moonlight",
+    "VNC Viewer", "com.realvnc.vncviewer",
+]
+DEFAULT_PASSTHROUGH_TITLES = ["Chrome リモート デスクトップ", "Chrome Remote Desktop"]
+
 
 @dataclass
 class Config:
@@ -35,6 +51,51 @@ class Config:
     correction_window_seconds: int = 30  # fix the previous result for this long (0 = off)
     correction_max_backspace: int = 40  # Backspace limit when applying a correction
     correction_log: bool = True  # record corrections to data/corrections.jsonl
+    # Remote-desktop clients in the foreground: hotkeys pass through untouched
+    passthrough_apps: list[str] = field(default_factory=lambda: list(DEFAULT_PASSTHROUGH_APPS))
+    passthrough_titles: list[str] = field(default_factory=lambda: list(DEFAULT_PASSTHROUGH_TITLES))
+
+
+def save_config_value(key: str, value: float, path: str | Path | None = None) -> None:
+    """Write `key = value` (top-level) into config.toml, preserving everything else.
+
+    Only the first line starting with `key =` changes; it is appended when missing, and the file is
+    created when absent. The result must parse as TOML, else nothing is written (ValueError).
+    Written to a temporary file first, then moved into place.
+    """
+    import os
+    import re
+    import tempfile
+
+    p = Path(path) if path else PROJECT_ROOT / "config.toml"
+    new_line = f"{key} = {float(value)!r}"
+    if p.is_file():
+        raw = p.read_bytes().decode("utf-8")
+        nl = "\r\n" if "\r\n" in raw else "\n"
+        pat = re.compile(rf"^[ \t]*{re.escape(key)}[ \t]*=.*$", re.MULTILINE)
+        if pat.search(raw):
+            text = pat.sub(lambda m: new_line, raw, count=1)
+        else:
+            sep = "" if raw.endswith("\n") or not raw else nl
+            text = raw + sep + nl + "# 語彙の効き(メニューバーのマイク →「語彙の効き」から変更)" + nl + new_line + nl
+    else:
+        nl = "\n"
+        text = "# Haas-onLinK 設定(config.example.toml を参照)" + nl + new_line + nl
+    try:
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"config.toml が TOML として読めないため書き込みませんでした: {e}") from e
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -80,6 +141,8 @@ def load_config(path: str | Path | None = None) -> Config:
     cfg.max_backspace = max(0, cfg.max_backspace)
     cfg.max_record_seconds = max(5, cfg.max_record_seconds)
     cfg.vocabulary = [v.strip() for v in cfg.vocabulary if v.strip()]
+    cfg.passthrough_apps = [v.strip() for v in cfg.passthrough_apps if v.strip()]
+    cfg.passthrough_titles = [v.strip() for v in cfg.passthrough_titles if v.strip()]
     cfg.vocab_alpha = min(10.0, max(0.0, cfg.vocab_alpha))
     cfg.correction_window_seconds = min(300, max(0, cfg.correction_window_seconds))
     cfg.correction_max_backspace = min(200, max(10, cfg.correction_max_backspace))

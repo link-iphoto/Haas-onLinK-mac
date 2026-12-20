@@ -15,6 +15,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from typing import Callable
 
 from .longpress import OTHER_DOWN, RCTRL_DOWN, RCTRL_UP, RSHIFT_DOWN, RSHIFT_UP, KeyEvent
 
@@ -90,12 +91,55 @@ def decode_modifier(keycode: int, flags: int, was_down: bool) -> bool | None:
     return not was_down  # no side bits at all (remote input): toggle
 
 
-class KeyTap:
-    """Listen-only CGEventTap. Events are put on `out` as KeyEvent."""
+class PassthroughGate:
+    """Pure decision logic (same as the Windows version): while a remote-desktop client is in front
+    and the app is idle, the hold key and right Shift are not handled, so only the remote side reacts.
 
-    def __init__(self, out: "queue.Queue[KeyEvent]", hold_key: str = "right_command", clock=time.monotonic):
+    Per key, decided on the first (non-repeat) key-down as `is_remote() and not is_busy()`;
+    repeats and the matching key-up follow it. Injected events are never passed through.
+    """
+
+    def __init__(self, is_remote: Callable[[], bool], is_busy: Callable[[], bool]):
+        self._remote = is_remote
+        self._busy = is_busy
+        self._down: dict[int, bool] = {}
+        self._pass: dict[int, bool] = {}
+
+    def handle(self, key_id: int, down: bool, up: bool, injected: bool) -> bool:
+        """Return True when the event is passed through (not handled by this app)."""
+        if injected:
+            return False
+        if down:
+            if self._down.get(key_id):
+                return self._pass.get(key_id, False)
+            self._down[key_id] = True
+            try:
+                decision = bool(self._remote()) and not bool(self._busy())
+            except Exception:
+                decision = False
+            self._pass[key_id] = decision
+            return decision
+        if up:
+            was = self._pass.get(key_id, False)
+            self._down[key_id] = False
+            self._pass[key_id] = False
+            return was
+        return False
+
+
+class KeyTap:
+    """Listen-only CGEventTap. Events are put on `out` as KeyEvent.
+
+    With a PassthroughGate, a passed-through hold key / right Shift is simply not reported: the tap
+    never changes or drops events, so the key always reaches the remote-desktop client.
+    """
+
+    def __init__(self, out: "queue.Queue[KeyEvent]", hold_key: str = "right_command", clock=time.monotonic,
+                 passthrough: PassthroughGate | None = None):
         self._out = out
         self._hold = HOLD_KEYCODES[hold_key]
+        self._gate = passthrough
+        self.passthrough_count = 0  # passed-through presses (logged by the app pump)
         self._clock = clock
         self._down: dict[int, bool] = {}
         self._thread: threading.Thread | None = None
@@ -123,6 +167,11 @@ class KeyTap:
         self._down[keycode] = down
         if down == was:
             return []
+        if keycode in (self._hold, RSHIFT_KEYCODE) and self._gate is not None:
+            if self._gate.handle(keycode, down, not down, injected):
+                if down:
+                    self.passthrough_count += 1
+                return []
         if keycode == self._hold:
             return [KeyEvent(RCTRL_DOWN if down else RCTRL_UP, injected, now)]
         if keycode == RSHIFT_KEYCODE:

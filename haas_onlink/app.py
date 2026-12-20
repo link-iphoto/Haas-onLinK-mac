@@ -160,15 +160,17 @@ def main(argv=None) -> int:
 
         from .asr import HaasStreamEngine
         from .audio import Recorder
-        from .controller import Controller
+        from .config import save_config_value
+        from .controller import Controller, State
         from .correction import CorrectionLog
-        from .focus import FocusGuard
+        from .focus import FocusGuard, FrontApp, remote_checker
         from .ime import MacIme
-        from .keyhook import DEV_RSHIFT, HOLD_DEV_BITS, HOLD_KEYCODES, RSHIFT_KEYCODE, KeyTap
+        from .keyhook import DEV_RSHIFT, HOLD_DEV_BITS, HOLD_KEYCODES, RSHIFT_KEYCODE, KeyTap, PassthroughGate
         from .live_insert import LiveInserter
         from .mac_input import can_post_events, modifiers_down, request_accessibility, send_edit
         from .misdict import MisrecognitionStore
-        from .ui import Panel, StatusIcon, UiHub
+        from .misdict_window import MisdictWindow, install_edit_menu
+        from .ui import VOCAB_MENU_TITLE, VOCAB_STRENGTH_LEVELS, Panel, StatusIcon, UiHub
 
         key_label = KEY_LABELS[cfg.hold_key]
         if not can_post_events():
@@ -202,8 +204,39 @@ def main(argv=None) -> int:
                     refs["hub"].set_state("warn", f"⚠ フォルダを開けませんでした: {e}")
             return run
 
+        def open_misdict() -> None:
+            win = refs.get("misdict_window")
+            if win is None:
+                win = refs["misdict_window"] = MisdictWindow(misdict, lambda: refs["controller"].recent_results())
+            win.show()
+
+        def get_strength() -> float:
+            return cfg.vocab_alpha
+
+        def set_strength(alpha: float) -> None:
+            cfg.vocab_alpha = alpha
+            engine.set_vocab_alpha(alpha)  # next recording; a running session keeps its vocabulary
+            log.info("vocab_alpha set to %.1f", alpha)
+            try:
+                save_config_value("vocab_alpha", alpha)
+            except Exception as e:
+                log.exception("saving vocab_alpha to config.toml failed")
+                refs["hub"].set_state("warn", f"⚠ 設定の保存に失敗しました: {e}")
+                return
+            if refs["controller"].state == State.IDLE:  # never overwrite the recording display
+                label = next((lab for lab, v in VOCAB_STRENGTH_LEVELS if v == alpha), f"{alpha:g}")
+                refs["hub"].set_state("idle", f"語彙の効き:{label}(次の録音から)")
+
+        misdict = MisrecognitionStore(data_dir / "misrecognition.json")
+        engine = HaasStreamEngine(
+            cfg.haas_root, cfg.model_dir, cfg.mode, cfg.vocabulary, cfg.vocab_alpha, cfg.threads
+        )
+        install_edit_menu(nsapp)
         icon = StatusIcon(
             [
+                ("誤変換辞書…", open_misdict),
+                (VOCAB_MENU_TITLE, (get_strength, set_strength)),
+                None,
                 ("最後の結果をコピー", copy_last),
                 ("訂正データのフォルダを開く", open_dir(data_dir)),
                 ("ログフォルダを開く", open_dir(LOG_DIR)),
@@ -216,9 +249,6 @@ def main(argv=None) -> int:
         hub = UiHub(panel, icon, echo=lambda st, msg: print(f"[{st}] {msg}", flush=True))
         refs["hub"] = hub
 
-        engine = HaasStreamEngine(
-            cfg.haas_root, cfg.model_dir, cfg.mode, cfg.vocabulary, cfg.vocab_alpha, cfg.threads
-        )
         recorder = Recorder(device=cfg.input_device)
         hold_code = HOLD_KEYCODES[cfg.hold_key]
         controller = Controller(
@@ -232,7 +262,7 @@ def main(argv=None) -> int:
             correction_window_seconds=cfg.correction_window_seconds,
             correction_max_backspace=cfg.correction_max_backspace,
             correction_log=CorrectionLog(data_dir, cfg.correction_log, cfg.vocabulary),
-            misdict=MisrecognitionStore(data_dir / "misrecognition.json"),
+            misdict=misdict,
             tap_ms=cfg.tap_ms,
             double_tap_ms=cfg.double_tap_ms,
             max_record_seconds=cfg.max_record_seconds,
@@ -241,9 +271,16 @@ def main(argv=None) -> int:
             ime=MacIme(),
             key_label=key_label,
         )
+        refs["controller"] = controller
 
+        front = FrontApp()
+        front.start()
+        gate = PassthroughGate(
+            remote_checker(front, cfg.passthrough_apps, cfg.passthrough_titles),
+            lambda: controller.state != State.IDLE,  # recording/finalizing: keep reacting (to stop)
+        )
         events: "queue.Queue" = queue.Queue()
-        tap = KeyTap(events, cfg.hold_key)
+        tap = KeyTap(events, cfg.hold_key, passthrough=gate)
         try:
             tap.start()
         except OSError as e:
@@ -268,7 +305,8 @@ def main(argv=None) -> int:
 
         threading.Thread(target=load_engine, name="engine-load", daemon=True).start()
 
-        state = {"tap_t": time.monotonic(), "err_logged": False, "done": False}
+        state = {"tap_t": time.monotonic(), "err_logged": False, "done": False, "was_rec": False,
+                 "pass_n": 0}
         quit_requested = threading.Event()
 
         def pump(_timer=None) -> None:
@@ -280,6 +318,14 @@ def main(argv=None) -> int:
                 if tap.errors and not state["err_logged"]:
                     state["err_logged"] = True
                     log.error("event tap callback raised %d exception(s)", tap.errors)
+                if tap.passthrough_count != state["pass_n"]:
+                    state["pass_n"] = tap.passthrough_count
+                    log.debug("hotkey passed through: remote-desktop app in foreground (%s)", front.label())
+                rec = controller.state == State.RECORDING
+                if rec and not state["was_rec"]:
+                    # bundle ID only (never the window title), so users can extend passthrough_apps
+                    log.info("recording started; foreground app: %s", front.label())
+                state["was_rec"] = rec
                 now = time.monotonic()
                 if now - state["tap_t"] >= TAP_WATCHDOG_SECONDS:
                     state["tap_t"] = now
@@ -308,6 +354,7 @@ def main(argv=None) -> int:
                 timer.invalidate()
                 controller.shutdown()  # stops a recording; the microphone is closed
                 tap.stop()
+                front.stop()
                 recorder.stop()
                 icon.remove()
                 panel.hide()

@@ -41,12 +41,36 @@ TOOLTIPS = {
     "warn": "Haas-onLinK: 待機中",
     "error": "Haas-onLinK: エラー",
 }
+# (label, vocab_alpha) of the "語彙の効き" submenu (same as the Windows version)
+VOCAB_STRENGTH_LEVELS: list[tuple[str, float]] = [
+    ("自動(標準)", 0.0),
+    ("弱め", 1.0),
+    ("強め", 3.0),
+    ("かなり強め", 5.0),
+]
+_ALPHA_TOL = 1e-6
+VOCAB_MENU_TITLE = "語彙の効き"
+
 TEXT_TAIL = 40
 PANEL_W, PANEL_H, MARGIN = 560, 74, 16
 ERROR_ICON_SECONDS = 8.0
 
 
 # ---- pure helpers (tested) ----
+def is_custom_alpha(value: float) -> bool:
+    return all(abs(value - v) > _ALPHA_TOL for _, v in VOCAB_STRENGTH_LEVELS)
+
+
+def strength_menu_state(value: float) -> list[tuple[str, bool, bool]]:
+    """(title, checked, enabled) rows of the submenu; a disabled, checked "カスタム (x)" row first
+    when the value is none of the levels."""
+    rows = []
+    if is_custom_alpha(value):
+        rows.append((f"カスタム ({value:g})", True, False))
+    rows += [(label, abs(value - v) <= _ALPHA_TOL, True) for label, v in VOCAB_STRENGTH_LEVELS]
+    return rows
+
+
 def icon_state(state: str) -> str:
     return {"hidden": "idle", "cancel": "idle"}.get(state, state)
 
@@ -256,11 +280,20 @@ def _menu_target_class():
                 except Exception:
                     log.exception("menu action failed")
 
+        def menuNeedsUpdate_(self, menu):
+            fn = self.handlers.get("refresh")
+            if fn is not None:
+                try:
+                    fn()
+                except Exception:
+                    log.exception("menu refresh failed")
+
     return HaasMenuTarget
 
 
 class StatusIcon:
-    """Menu bar icon and its menu. items: [(title, callable) or None for a separator]."""
+    """Menu bar icon and its menu. items: [(title, callable) or None for a separator, or
+    (VOCAB_MENU_TITLE, (get_alpha, set_alpha)) for the "語彙の効き" submenu]."""
 
     def __init__(self, items: list, key_label: str):
         from AppKit import NSMenu, NSMenuItem, NSSquareStatusItemLength, NSStatusBar
@@ -276,6 +309,9 @@ class StatusIcon:
                 menu.addItem_(NSMenuItem.separatorItem())
                 continue
             title, fn = entry
+            if isinstance(fn, tuple):
+                menu.addItem_(self._strength_menu(title, *fn))
+                continue
             mi = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "fire:", "")
             mi.setTarget_(target)
             mi.setTag_(i)
@@ -286,6 +322,41 @@ class StatusIcon:
         self._icons: dict = {}
         self._state = ""
         self.set_state("loading")
+
+    def _strength_menu(self, title: str, get_alpha, set_alpha):
+        """Radio-style submenu; checks are rebuilt each time it opens (menuNeedsUpdate:)."""
+        from AppKit import NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem
+
+        handlers: dict = {}
+        target = _menu_target_class().alloc().initWithHandlers_(handlers)
+        sub = NSMenu.alloc().initWithTitle_(title)
+        sub.setAutoenablesItems_(False)
+        sub.setDelegate_(target)
+
+        def choose(v: float):
+            return lambda: set_alpha(v)
+
+        def refresh() -> None:
+            sub.removeAllItems()
+            for i, (label, checked, enabled) in enumerate(strength_menu_state(get_alpha())):
+                mi = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(label, "fire:" if enabled else None, "")
+                mi.setTarget_(target)
+                mi.setEnabled_(enabled)
+                mi.setState_(NSControlStateValueOn if checked else NSControlStateValueOff)
+                mi.setTag_(i)
+                sub.addItem_(mi)
+                handlers[i] = None
+                if enabled:
+                    level = next(v for lab, v in VOCAB_STRENGTH_LEVELS if lab == label)
+                    handlers[i] = choose(level)
+
+        handlers["refresh"] = refresh
+        refresh()
+        self._sub_target = target  # keep alive
+        self._sub_menu = sub
+        top = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
+        top.setSubmenu_(sub)
+        return top
 
     def set_state(self, state: str) -> None:
         state = icon_state(state)

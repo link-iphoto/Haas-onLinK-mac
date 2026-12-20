@@ -50,6 +50,8 @@ log_text = false
 vocabulary = []
 
 # 語彙を優先する強さ。0 = 自動(登録数から決まる)。効きが弱ければ 3〜5 に上げる
+# メニューバーのマイク →「語彙の効き」からも変えられる(自動(標準)=0, 弱め=1, 強め=3, かなり強め=5。選ぶとこの行が書き換わる)
+# 語彙に入れた言葉は似た音を引き寄せる。強くしすぎると、普通の言葉まで語彙の言葉に化けることがある
 vocab_alpha = 0.0
 
 # 訂正(録音中に右Shiftを押しながら「表情じゃなくて表示」のように話すと直る)
@@ -61,3 +63,25 @@ correction_max_backspace = 40
 
 # true にすると訂正を data/corrections.jsonl に記録し、語彙の候補を data/vocabulary_candidates.json に溜める
 correction_log = true
+
+# リモート画面(Windows App、Jump Desktop など)が前面にあって待機中の時は、録音キーと右Shiftに反応せず、
+# キーをそのままリモート先へ流す(リモート先の Windows でも Haas-onLinK が動いている時に、両方が同時に録音しないため)。
+# 録音中・処理中は、止められるように今まで通り反応する。
+# アプリ名かバンドルIDで書く(完全一致、大文字小文字は区別しない)。[] にするとこの判定は使わない。
+# 自分のリモートアプリが無ければ足す。名前はログで分かる(録音を始めた時に foreground app: ... と残る)
+passthrough_apps = [
+    "Windows App", "Microsoft Remote Desktop", "com.microsoft.rdc.macos",
+    "Jump Desktop", "com.p5sys.jump.mac.viewer",
+    "Screens 5", "com.edovia.screens5.mac",
+    "RustDesk", "com.carriez.rustdesk",
+    "AnyDesk", "com.philandro.anydesk",
+    "TeamViewer", "com.teamviewer.TeamViewer",
+    "Parsec", "tv.parsec.www",
+    "Splashtop Business", "Splashtop Personal",
+    "Moonlight", "com.moonlight-stream.Moonlight",
+    "VNC Viewer", "com.realvnc.vncviewer",
+]
+
+# ブラウザで動くリモートアプリ用。前面ウィンドウのタイトルにこの文字列が含まれていたら同じく流す(大文字小文字は区別しない)。
+# [] にするとこの判定は使わない
+passthrough_titles = ["Chrome リモート デスクトップ", "Chrome Remote Desktop"]

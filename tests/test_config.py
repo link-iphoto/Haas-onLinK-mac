@@ -70,3 +70,24 @@ def test_hold_key_and_threads(tmp_path):
     p.write_text('hold_key = "fn"\nthreads = 99\n', encoding="utf-8")
     c = load_config(p)
     assert c.hold_key == "right_command" and c.threads == 16
+
+
+def test_passthrough_defaults():
+    cfg = Config()
+    assert "Jump Desktop" in cfg.passthrough_apps and "Windows App" in cfg.passthrough_apps
+    assert "Jump Desktop Connect" not in cfg.passthrough_apps  # the host side must keep working
+    assert "Chrome Remote Desktop" in cfg.passthrough_titles
+
+
+def test_passthrough_override_and_empty(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('passthrough_apps = ["A", "  ", " B "]\npassthrough_titles = []\n', encoding="utf-8")
+    cfg = load_config(p)
+    assert cfg.passthrough_apps == ["A", "B"]
+    assert cfg.passthrough_titles == []
+
+
+def test_passthrough_wrong_type_falls_back(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('passthrough_apps = "Jump Desktop"\n', encoding="utf-8")
+    assert load_config(p).passthrough_apps == Config().passthrough_apps

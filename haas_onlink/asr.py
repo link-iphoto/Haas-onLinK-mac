@@ -85,6 +85,14 @@ class HaasStreamEngine:
         )
         self._vocab = self._build_vocabulary()
 
+    def set_vocab_alpha(self, alpha: float) -> None:
+        """Change the boost strength without reloading the model. Applies from the next session:
+        a running session keeps the Vocabulary it was created with. Safe before/while loading
+        (load() builds the vocabulary from the current alpha)."""
+        self.vocab_alpha = alpha
+        if self._tr is not None:
+            self._vocab = self._build_vocabulary()  # single assignment
+
     def _build_vocabulary(self):
         """Invalid entries never stop the app: log and run without the vocabulary."""
         if not self.vocab_entries:

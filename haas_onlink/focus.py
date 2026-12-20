@@ -268,3 +268,95 @@ class _ElementKey:
 
     def __hash__(self) -> int:
         return 0
+
+
+# ---- remote-desktop detection (hotkey passthrough) ----
+class FrontApp:
+    """Frontmost application, kept current by NSWorkspace's activation notification.
+
+    start() on the main thread; current() from any thread (reads a cached tuple, no AppKit call).
+    """
+
+    def __init__(self):
+        self._cur: tuple[int, str, str] = (0, "", "")  # pid, bundle id, name
+        self._observer = None
+
+    @staticmethod
+    def _describe(app) -> tuple[int, str, str]:
+        if app is None:
+            return 0, "", ""
+        return int(app.processIdentifier()), str(app.bundleIdentifier() or ""), str(app.localizedName() or "")
+
+    def start(self) -> None:
+        from AppKit import NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification
+
+        ws = NSWorkspace.sharedWorkspace()
+        self._cur = self._describe(ws.frontmostApplication())
+
+        def on_activate(note) -> None:
+            try:
+                self._cur = self._describe(note.userInfo().get(NSWorkspaceApplicationKey))
+            except Exception:
+                log.debug("front app update failed", exc_info=True)
+
+        self._observer = ws.notificationCenter().addObserverForName_object_queue_usingBlock_(
+            NSWorkspaceDidActivateApplicationNotification, None, None, on_activate
+        )
+
+    def stop(self) -> None:
+        if self._observer is not None:
+            from AppKit import NSWorkspace
+
+            NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(self._observer)
+            self._observer = None
+
+    def current(self) -> tuple[int, str, str]:
+        return self._cur
+
+    def label(self) -> str:
+        """Bundle ID (or name) for the log. Never the window title (it may be private)."""
+        _, bid, name = self._cur
+        return bid or name or "(unknown)"
+
+
+def front_window_title(pid: int, timeout: float = 0.05) -> str:
+    """AXTitle of the app's focused window, via the existing Accessibility permission. "" on failure."""
+    if not pid:
+        return ""
+    try:
+        import ApplicationServices as AS
+
+        app = AS.AXUIElementCreateApplication(pid)
+        AS.AXUIElementSetMessagingTimeout(app, timeout)
+        err, win = AS.AXUIElementCopyAttributeValue(app, "AXFocusedWindow", None)
+        if err != 0 or win is None:
+            return ""
+        err, title = AS.AXUIElementCopyAttributeValue(win, "AXTitle", None)
+        return str(title) if err == 0 and title else ""
+    except Exception:
+        return ""
+
+
+def is_remote_app(bundle_id: str, name: str, title: str, apps: list[str], titles: list[str]) -> bool:
+    """True if the front app is a remote-desktop client: bundle ID or app name equals an entry of
+    `apps`, or the window title contains an entry of `titles` (case ignored throughout)."""
+    wanted = {a.casefold() for a in apps if a}
+    for v in (bundle_id, name):
+        if v and v.casefold() in wanted:
+            return True
+    t = (title or "").casefold()
+    return bool(t) and any(x.casefold() in t for x in titles if x)
+
+
+def remote_checker(front: FrontApp, apps: list[str], titles: list[str], title_fn=front_window_title):
+    """() -> bool for PassthroughGate. The window title is read only when `titles` is not empty."""
+
+    def is_remote() -> bool:
+        pid, bid, name = front.current()
+        if is_remote_app(bid, name, "", apps, []):
+            return True
+        if not titles:
+            return False
+        return is_remote_app("", "", title_fn(pid), [], titles)
+
+    return is_remote
