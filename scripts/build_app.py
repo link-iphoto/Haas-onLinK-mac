@@ -169,6 +169,7 @@ def write_licenses(dest: Path, site: Path, python: Path) -> None:
         for f in files:
             shutil.copy2(f, dest / f"{name}_{f.name}")
     shutil.copy2(ROOT / "THIRD-PARTY-NOTICES.md", dest / "THIRD-PARTY-NOTICES.md")
+    shutil.copy2(ROOT / "LICENSE", dest / "Haas-onLinK_MIT.txt")
     for f in ("LICENSE", "ThirdPartyNotices.txt"):  # not in onnxruntime's dist-info
         if (site / "onnxruntime" / f).is_file():
             shutil.copy2(site / "onnxruntime" / f, dest / f"onnxruntime_{f}")
