@@ -1,0 +1,234 @@
+"""Focused app / element snapshot and password-field detection (macOS Accessibility API).
+
+Same interface as the Windows FocusGuard, so the controller is shared:
+begin() at recording start, check() before insertions, caret_moved, target_hwnd (here: the
+focused app's pid), target_key(), current_caret(), rebase_caret().
+
+Password detection:
+- Secure Event Input is on (macOS turns it on for every focused secure text field, including
+  browsers' password fields, and for Terminal's "Secure Keyboard Entry"). Fails closed.
+- The focused element's subrole is AXSecureTextField.
+Apps that expose no focused element (some Electron apps) are allowed when Secure Input is off.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import time
+from dataclasses import dataclass
+
+log = logging.getLogger("haas_onlink.focus")
+
+OK = "ok"
+CHANGED = "changed"
+PASSWORD = "password"
+NO_TARGET = "no_target"
+PASSWORD_CHECK_FAILED = "password_check_failed"
+SECURE_INPUT = "secure_input"
+
+AX_TIMEOUT = 0.25  # seconds per AX request to the target app
+
+_carbon = None
+
+
+def secure_input_enabled() -> bool:
+    """IsSecureEventInputEnabled() from HIToolbox (Carbon)."""
+    global _carbon
+    if _carbon is None:
+        _carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+        _carbon.IsSecureEventInputEnabled.restype = ctypes.c_bool
+        _carbon.IsSecureEventInputEnabled.argtypes = []
+    return bool(_carbon.IsSecureEventInputEnabled())
+
+
+@dataclass(frozen=True)
+class Target:
+    pid: int
+    element: object  # AXUIElementRef or None; compared with CFEqual via ==
+
+    def same(self, other: "Target") -> bool:
+        if self.pid != other.pid:
+            return False
+        if self.element is None or other.element is None:
+            return self.element is None and other.element is None
+        return bool(self.element == other.element)
+
+
+class AxProbe:
+    """All AX calls in one place (replaced by a fake in tests)."""
+
+    def __init__(self):
+        import ApplicationServices as A
+
+        self._A = A
+        self._sw = A.AXUIElementCreateSystemWide()
+        try:
+            A.AXUIElementSetMessagingTimeout(self._sw, AX_TIMEOUT)
+        except Exception:
+            log.debug("could not set AX timeout", exc_info=True)
+
+    def _attr(self, el, name):
+        err, val = self._A.AXUIElementCopyAttributeValue(el, name, None)
+        return val if err == self._A.kAXErrorSuccess else None
+
+    def target(self) -> Target | None:
+        A = self._A
+        app = self._attr(self._sw, A.kAXFocusedApplicationAttribute)
+        if app is None:
+            return None
+        err, pid = A.AXUIElementGetPid(app, None)
+        if err != A.kAXErrorSuccess:
+            return None
+        el = self._attr(app, A.kAXFocusedUIElementAttribute)
+        return Target(int(pid), el)
+
+    def is_secure_field(self, el) -> bool:
+        if el is None:
+            return False
+        A = self._A
+        sub = self._attr(el, A.kAXSubroleAttribute)
+        role = self._attr(el, A.kAXRoleAttribute)
+        return sub == A.kAXSecureTextFieldSubrole or role == "AXSecureTextField"
+
+    def caret(self, el) -> tuple | None:
+        """(x, y, w, h) of the selection/caret on screen, or None if the element does not say."""
+        if el is None:
+            return None
+        A = self._A
+        rng = self._attr(el, A.kAXSelectedTextRangeAttribute)
+        if rng is None:
+            return None
+        err, rect = A.AXUIElementCopyParameterizedAttributeValue(
+            el, A.kAXBoundsForRangeParameterizedAttribute, rng, None
+        )
+        if err == A.kAXErrorSuccess and rect is not None:
+            ok, r = A.AXValueGetValue(rect, A.kAXValueCGRectType, None)
+            if ok:
+                return (round(r.origin.x), round(r.origin.y), round(r.size.width), round(r.size.height))
+        ok, cr = A.AXValueGetValue(rng, A.kAXValueCFRangeType, None)
+        if ok:  # no bounds (some apps): use the text offset as a 1-D caret
+            return (int(cr.location), 0, int(cr.length), 0)
+        return None
+
+
+class FocusGuard:
+    """See the module docstring. caret_moved: the caret jumped (y changed or x moved left)
+    since the last rebase_caret(); the controller then disables rewrite."""
+
+    def __init__(self, password_interval: float = 0.25, clock=time.monotonic, probe=None,
+                 secure_fn=secure_input_enabled):
+        self._interval = password_interval
+        self._clock = clock
+        self._probe = probe
+        self._secure = secure_fn
+        self._snap: Target | None = None
+        self._last_pw = 0.0
+        self._caret: tuple | None = None
+        self.caret_moved = False
+        self.target_hwnd = 0
+
+    @property
+    def probe(self) -> AxProbe:
+        if self._probe is None:
+            self._probe = AxProbe()
+        return self._probe
+
+    def _password(self, el) -> str | None:
+        try:
+            if self._secure():
+                return SECURE_INPUT
+        except Exception as e:
+            log.warning("secure input check failed (%s)", e)
+            return PASSWORD_CHECK_FAILED
+        try:
+            if self.probe.is_secure_field(el):
+                return PASSWORD
+        except Exception as e:
+            log.warning("AX password check failed (%s)", e)
+            return PASSWORD_CHECK_FAILED
+        return None
+
+    def begin(self) -> tuple[bool, str]:
+        try:
+            snap = self.probe.target()
+        except Exception:
+            log.exception("AX target lookup failed")
+            snap = None
+        if snap is None:
+            return False, NO_TARGET
+        why = self._password(snap.element)
+        if why is not None:
+            return False, PASSWORD if why == PASSWORD_CHECK_FAILED else why
+        if snap.element is None:
+            log.info("focused app exposes no focused element; guard uses the app only")
+        self._snap = snap
+        self.target_hwnd = snap.pid
+        self._last_pw = self._clock()
+        self.caret_moved = False
+        self._caret = self._safe_caret(snap.element)
+        return True, OK
+
+    def check(self, force: bool = False) -> tuple[bool, str]:
+        if self._snap is None:
+            return False, NO_TARGET
+        try:
+            now_t = self.probe.target()
+        except Exception:
+            log.exception("AX target lookup failed")
+            return False, PASSWORD_CHECK_FAILED
+        if now_t is None or not now_t.same(self._snap):
+            return False, CHANGED
+        self._note_caret(self._safe_caret(self._snap.element))
+        now = self._clock()
+        if force or now - self._last_pw >= self._interval:
+            self._last_pw = now
+            why = self._password(self._snap.element)
+            if why is not None:
+                return False, why
+        return True, OK
+
+    def _safe_caret(self, el):
+        try:
+            return self.probe.caret(el)
+        except Exception:
+            log.debug("caret lookup failed", exc_info=True)
+            return None
+
+    def _note_caret(self, caret) -> None:
+        prev = self._caret
+        if prev is not None and caret is not None:
+            if caret[1] != prev[1] or caret[0] < prev[0]:
+                self.caret_moved = True
+        if caret is not None:
+            self._caret = caret
+
+    def target_key(self) -> tuple:
+        t = self.probe.target()
+        return (t.pid, _ElementKey(t.element)) if t is not None else (0, _ElementKey(None))
+
+    def current_caret(self):
+        t = self.probe.target()
+        return self._safe_caret(t.element) if t is not None else None
+
+    def rebase_caret(self) -> None:
+        """Call after our own insertion so the caret change we caused is not counted."""
+        if self._snap is not None:
+            self._caret = self._safe_caret(self._snap.element)
+
+
+class _ElementKey:
+    """Equality wrapper so target_key() tuples compare AX elements with CFEqual."""
+
+    def __init__(self, el):
+        self.el = el
+
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, _ElementKey):
+            return NotImplemented
+        if self.el is None or other.el is None:
+            return self.el is None and other.el is None
+        return bool(self.el == other.el)
+
+    def __hash__(self) -> int:
+        return 0
