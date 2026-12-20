@@ -77,6 +77,21 @@ class PhysicalKey:
         return down or not self.seen
 
 
+def _quit_on_q(stdin=None) -> None:
+    """'q' + Enter in the terminal quits, like Ctrl+C (which a remote keyboard may not send)."""
+    import signal
+
+    stdin = stdin or sys.stdin
+    try:
+        for line in stdin:
+            if line.strip().lower() in ("q", "quit", "exit"):
+                log.info("quit requested from the terminal")
+                os.kill(os.getpid(), signal.SIGINT)
+                return
+    except Exception:
+        log.debug("stdin reader stopped", exc_info=True)
+
+
 def _single_instance():
     """Open file with an exclusive lock, or None if another instance holds it."""
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -180,7 +195,7 @@ def main(argv=None) -> int:
             controller.set_engine_ready(True)
             notifier.set_state(
                 "idle",
-                f"準備完了({key_label}を押している間だけ録音、素早く2回でハンズフリー。Ctrl+C で終了)",
+                f"準備完了({key_label}を押している間だけ録音、素早く2回でハンズフリー。終了は q + Enter)",
             )
 
         threading.Thread(target=load_engine, name="engine-load", daemon=True).start()
@@ -211,6 +226,7 @@ def main(argv=None) -> int:
         from Foundation import NSTimer
 
         timer = NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.02, True, pump)
+        threading.Thread(target=_quit_on_q, name="stdin-quit", daemon=True).start()
         try:
             AppHelper.runConsoleEventLoop(installInterrupt=True)
         finally:
