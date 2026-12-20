@@ -14,6 +14,7 @@ Apps that expose no focused element (some Electron apps) are allowed when Secure
 from __future__ import annotations
 
 import ctypes
+import os
 import logging
 import time
 from dataclasses import dataclass
@@ -68,20 +69,55 @@ class AxProbe:
         except Exception:
             log.debug("could not set AX timeout", exc_info=True)
 
+        self._warned: set[str] = set()
+
+    def _warn_once(self, key: str, msg: str, *args) -> None:
+        if key not in self._warned:
+            self._warned.add(key)
+            log.warning(msg, *args)
+
     def _attr(self, el, name):
         err, val = self._A.AXUIElementCopyAttributeValue(el, name, None)
         return val if err == self._A.kAXErrorSuccess else None
 
-    def target(self) -> Target | None:
+    def _front_pid_ax(self) -> int | None:
         A = self._A
-        app = self._attr(self._sw, A.kAXFocusedApplicationAttribute)
-        if app is None:
+        err, app = A.AXUIElementCopyAttributeValue(self._sw, A.kAXFocusedApplicationAttribute, None)
+        if err != A.kAXErrorSuccess or app is None:
+            self._warn_once("sw", "system-wide focused application unavailable (AX error %s); "
+                            "using the frontmost window's owner instead", err)
             return None
         err, pid = A.AXUIElementGetPid(app, None)
-        if err != A.kAXErrorSuccess:
+        return int(pid) if err == A.kAXErrorSuccess else None
+
+    @staticmethod
+    def front_pid_windows() -> int | None:
+        """Owner pid of the frontmost normal window (window server; works without AX)."""
+        import Quartz as Q
+
+        opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+        me = os.getpid()
+        for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:
+            if w.get(Q.kCGWindowLayer, 1) == 0 and w.get(Q.kCGWindowOwnerPID) != me:
+                return int(w[Q.kCGWindowOwnerPID])
+        return None
+
+    def target(self) -> Target | None:
+        A = self._A
+        pid = self._front_pid_ax() or self.front_pid_windows()
+        if not pid:
+            self._warn_once("nopid", "no frontmost application found")
             return None
-        el = self._attr(app, A.kAXFocusedUIElementAttribute)
-        return Target(int(pid), el)
+        app = A.AXUIElementCreateApplication(pid)
+        try:
+            A.AXUIElementSetMessagingTimeout(app, AX_TIMEOUT)
+        except Exception:
+            pass
+        err, el = A.AXUIElementCopyAttributeValue(app, A.kAXFocusedUIElementAttribute, None)
+        if err != A.kAXErrorSuccess:
+            self._warn_once(f"el{err}", "focused element unavailable (AX error %s)", err)
+            el = None
+        return Target(pid, el)
 
     def is_secure_field(self, el) -> bool:
         if el is None:
