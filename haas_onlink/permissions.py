@@ -196,6 +196,17 @@ ROWS = [
     ("mic", "マイク", "録音キーを押している間だけ使います。音声は保存も送信もしません"),
 ]
 
+# What the Accessibility steps look like on this macOS (seen by the user, 2026-12-20).
+AX_STEPS = (
+    "アクセシビリティの手順(システム設定では「システムとアプリの保護の上書き」):\n"
+    "① [設定を開く] を押し、一覧の左下の「+」を押します。\n"
+    "② 「制御できるアプリを選択」と出たら、左下の「システム保護を上書き」を押します。"
+    "(「アプリを選択」の方では、設定されずに戻ってしまいます)\n"
+    "③ 赤い確認画面が出ます。macOS がどのアプリにも出す決まった画面で、「写真」「ウェブサイト」なども並びますが、"
+    "Haas-onLinK が使うのは録音した文字をカーソルの位置に入れることだけです。何も読み取らず、外へも送りません。\n"
+    "④ 5つの「OK」を上から順に押し、いちばん下の「システムとアプリの保護の上書きを許可」を押して、パスワードを入れます。"
+)
+
 
 class PermissionWindow:
     """Main thread. run() blocks in the app's run loop until finished; returns True to restart."""
@@ -222,7 +233,7 @@ class PermissionWindow:
             NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskTitled,
         )
 
-        W, H = 640, 420
+        W, H = 640, 560
         self._target = t = _target_class().alloc().initWithOwner_(self)
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, W, H), NSWindowStyleMaskTitled | NSWindowStyleMaskClosable, NSBackingStoreBuffered, False
@@ -264,6 +275,9 @@ class PermissionWindow:
             self._labels[key] = label("", W - 250, y + 14, 100, 20)
             button("設定を開く", W - 20 - 110, y + 4, 110, actions[key])
             y -= 56
+            if key == "ax":
+                self._ax_steps = label(AX_STEPS, 32, y - 92, W - 52, 128, size=11, wrap=True)
+                y -= 132
         from AppKit import NSBox, NSButtonTypeSwitch
 
         sep = NSBox.alloc().initWithFrame_(NSMakeRect(20, y + 40, W - 40, 1))
