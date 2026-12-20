@@ -44,3 +44,4 @@ config.toml
 
 # Personal correction data
 data/
+.DS_Store
