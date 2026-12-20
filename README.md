@@ -73,6 +73,8 @@ Windows App や Jump Desktop など、リモート画面のアプリが前面に
 アプリケーションフォルダの Haas-onLinK をゴミ箱へ入れます。設定とデータは `~/Library/Application Support/Haas-onLinK`、ログは `~/Library/Logs/Haas-onLinK` にあります(不要なら削除)。自動起動を入れていた時は、先にメニューの「ログイン時に自動で起動」を外してください。
 
 ## ライセンス
+Haas-onLinK 本体のコードは [MIT License](LICENSE) です(自由に使えます。無保証です)。
+
 アプリには次のものを同梱しています。一覧は [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)、各ライセンスの全文はアプリの中(`Haas-onLinK.app/Contents/Resources/Licenses`)にあります。
 - Haas-ASR のコードと Haas-ja-v1.5 のモデル重み:Apache License 2.0
 - Python(PSF)、onnxruntime(MIT)、numpy(BSD)、PyObjC(MIT)、sounddevice / PortAudio(MIT) ほか
@@ -80,7 +82,7 @@ Windows App や Jump Desktop など、リモート画面のアプリが前面に
 ---
 
 ## 開発者向け
-- 必要なもの:Python 3.13 の `.venv`(onnxruntime、numpy、sounddevice、PyObjC(Quartz・ApplicationServices・Cocoa)、pytest)、Haas-ja-v1.5 のモデルと Haas 公式コード(`config.toml` の `haas_root` / `model_dir`)
+- 必要なもの:Haas-ja-v1.5 のモデルと Haas-ASR のコード([Hugging Face](https://huggingface.co/third-intelligence/Haas-ja-v1.5)、[GitHub](https://github.com/third-intelligence/Haas-ASR))、Python 3.13 の `.venv`(onnxruntime、numpy、sounddevice、PyObjC(Quartz・ApplicationServices・Cocoa)、pytest)、Haas-ja-v1.5 のモデルと Haas 公式コード(`config.toml` の `haas_root` / `model_dir`)
 - ターミナルから起動:`.venv/bin/python -m haas_onlink`(設定・データ・ログはプロジェクトのフォルダ)
 - テスト:`.venv/bin/python -m pytest -q`
 - 配布物を作る:

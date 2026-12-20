@@ -35,7 +35,14 @@ VERSION = "0.3.0"
 MIN_MACOS = "14.0"
 SIGN_IDENTITY = "Haas-onLinK Local Signing"
 
-HAAS_SRC = Path("~/AI_Work/Haas-onLinK-mac/Haas-ja-v1.5-ONNX-test").expanduser()
+def _haas_src() -> Path:
+    """haas_root from config.toml (the same Haas folder the developer runs from)."""
+    from haas_onlink.config import load_config
+
+    return Path(load_config(ROOT / "config.toml").haas_root).expanduser()
+
+
+HAAS_SRC = _haas_src()
 MODEL_NAME = "Haas-ja-v1.5-int8"
 SITE_EXCLUDE = ("pytest", "_pytest", "pluggy", "iniconfig", "pygments", "pip", "py.py", "__pycache__",
                 "_virtualenv", "distutils-precedence.pth")
