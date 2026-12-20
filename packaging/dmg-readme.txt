@@ -2,6 +2,7 @@ Haas-onLinK for Mac — はじめにお読みください
 
 この Mac の中だけで動く、日本語の音声入力アプリです。音声も文字起こしの結果も、外へは送りません。
 対応:Apple シリコン(M1 以降)の Mac、macOS 14 以降。
+※ Haas-onLinK は個人が作った非公式のアプリです。Haas-ja-v1.5 / Haas-ASR を開発した third-intelligence とは関係がありません。
 
 ■ インストール
 1. この窓の「Haas-onLinK」を、右の「Applications(アプリケーション)」へドラッグします。
