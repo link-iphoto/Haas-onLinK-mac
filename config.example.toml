@@ -19,7 +19,8 @@ threads = 6
 # 名前の一覧は .venv/bin/python scripts/mic_check.py --list で出る
 input_device = ""
 
-# 録音に使うキー: "right_command"(右Command) または "right_option"(右Option)
+# 録音に使うキー: "right_command"(右Command)/ "right_option"(右Option)/ "right_control"(右Control)
+# Windows のキーボードからリモートでつなぐ場合、右Ctrl は Mac に「右Control」として届く
 hold_key = "right_command"
 
 # 録音キーを押した瞬間に録音を始める(押している間だけ録音。離すと入力)。

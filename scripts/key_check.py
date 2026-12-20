@@ -42,7 +42,12 @@ class PrintTap(KeyTap):
                 if mk is not None:
                     down = decode_modifier(code, flags, self._down.get(code, False))
                     self._down[code] = bool(down)
-                    side = "左右の区別あり" if flags & SIDE_BITS else "左右の区別なし(汎用フラグのみ)"
+                    if flags & SIDE_BITS:
+                        side = "左右の区別あり"
+                    elif down:
+                        side = "左右の区別なし(汎用フラグのみ)"
+                    else:
+                        side = "ほかの修飾キーなし"
                     generic = [n for n, m in (("Cmd", FLAG_CMD), ("Shift", FLAG_SHIFT),
                                               ("Opt", FLAG_ALT), ("Ctrl", FLAG_CTRL)) if flags & m]
                     print(f"{JA[mk.name]:10s} {'押した' if down else '離した'}  [{side}]  "

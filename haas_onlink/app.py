@@ -21,7 +21,7 @@ from .logging_setup import LOG_DIR, setup_logging
 
 log = logging.getLogger("haas_onlink.app")
 
-KEY_LABELS = {"right_command": "右Command", "right_option": "右Option"}
+KEY_LABELS = {"right_command": "右Command", "right_option": "右Option", "right_control": "右Control"}
 TAP_WATCHDOG_SECONDS = 1.0
 
 
@@ -115,7 +115,7 @@ def main(argv=None) -> int:
         from .correction import CorrectionLog
         from .focus import FocusGuard
         from .ime import MacIme
-        from .keyhook import DEV_RALT, DEV_RCMD, DEV_RSHIFT, HOLD_KEYCODES, RSHIFT_KEYCODE, KeyTap
+        from .keyhook import DEV_RSHIFT, HOLD_DEV_BITS, HOLD_KEYCODES, RSHIFT_KEYCODE, KeyTap
         from .live_insert import LiveInserter
         from .mac_input import can_post_events, modifiers_down, request_accessibility, send_edit
         from .misdict import MisrecognitionStore
@@ -143,7 +143,7 @@ def main(argv=None) -> int:
             inserter_factory=lambda: LiveInserter(send_edit, modifiers_down, cfg.max_backspace),
             guard=FocusGuard(),
             notifier=notifier,
-            rctrl_down_fn=PhysicalKey(hold_code, DEV_RCMD if hold_code == 54 else DEV_RALT),
+            rctrl_down_fn=PhysicalKey(hold_code, HOLD_DEV_BITS[hold_code]),
             rshift_down_fn=PhysicalKey(RSHIFT_KEYCODE, DEV_RSHIFT),
             correction_window_seconds=cfg.correction_window_seconds,
             correction_max_backspace=cfg.correction_max_backspace,

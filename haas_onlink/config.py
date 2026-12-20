@@ -12,7 +12,7 @@ log = logging.getLogger("haas_onlink.config")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 PANEL_POSITIONS = ("bottom-center", "bottom-left", "bottom-right", "top-center")
-HOLD_KEYS = ("right_command", "right_option")
+HOLD_KEYS = ("right_command", "right_option", "right_control")
 
 
 @dataclass
@@ -22,7 +22,7 @@ class Config:
     mode: str = "intended"
     threads: int = 6  # ONNX Runtime threads (6 was fastest on Apple M6; 0 = Haas default)
     input_device: str = ""  # microphone name (substring); "" = system default input
-    hold_key: str = "right_command"  # "right_command" or "right_option"
+    hold_key: str = "right_command"  # "right_command" / "right_option" / "right_control"
     tap_ms: int = 250
     double_tap_ms: int = 350
     max_record_seconds: int = 300

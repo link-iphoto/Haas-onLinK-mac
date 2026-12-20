@@ -266,6 +266,15 @@ def test_console_notifier_lines():
     assert "[idle] 準備完了\n" in v and "» こんにちは" in v and n.last_result == "x"
 
 
-@pytest.mark.parametrize("label", ["right_command", "right_option"])
+@pytest.mark.parametrize("label", ["right_command", "right_option", "right_control"])
 def test_key_labels(label):
     assert app.KEY_LABELS[label].startswith("右")
+
+
+def test_right_control_as_hold_key():
+    t = tap("right_control")
+    assert kinds(t.translate(Q.kCGEventFlagsChanged, 62, 0x40000 | 0x2000, 0)) == [
+        (RCTRL_DOWN, False, False)
+    ]
+    assert kinds(t.translate(Q.kCGEventFlagsChanged, 62, 0, 0)) == [(RCTRL_UP, False, False)]
+    assert app.KEY_LABELS["right_control"] == "右Control"

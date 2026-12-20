@@ -65,7 +65,8 @@ MODIFIER_KEYS: dict[int, ModKey] = {
     57: ModKey("caps_lock", 0, 0, FLAG_CAPS),
     63: ModKey("fn", 0, 0, FLAG_FN),
 }
-HOLD_KEYCODES = {"right_command": 54, "right_option": 61}
+HOLD_KEYCODES = {"right_command": 54, "right_option": 61, "right_control": 62}
+HOLD_DEV_BITS = {54: DEV_RCMD, 61: DEV_RALT, 62: DEV_RCTL}
 RSHIFT_KEYCODE = 60
 
 
