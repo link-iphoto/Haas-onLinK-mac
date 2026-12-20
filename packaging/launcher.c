@@ -8,6 +8,7 @@
  * - The project folder is fixed at build time (-DPROJECT_ROOT=...).
  * - Child stdout/stderr go to logs/console.log; stdin is /dev/null.
  * - SIGTERM/SIGINT/SIGHUP are forwarded to the child.
+ * - Exit code 75 (first-run permission setup finished) starts the app again (at most 5 times).
  * - Never fails silently: a start failure or abnormal exit shows a dialog.
  */
 #include <CoreFoundation/CoreFoundation.h>
@@ -21,6 +22,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define RELAUNCH_EXIT_CODE 75
+#define MAX_RELAUNCH 5
+
 #ifndef PROJECT_ROOT
 #error "build with -DPROJECT_ROOT=\"/path/to/Haas-onLinK-mac-app\""
 #endif
@@ -31,6 +35,8 @@ static pid_t child = 0;
 static void forward(int sig) {
     if (child > 0) kill(child, sig);
 }
+
+static int run_child(const char *python, const char *logpath, const char *logdir, char *msg, size_t msgsz);
 
 static void alert(const char *msg) {
     CFStringRef title = CFSTR("Haas-onLinK");
@@ -63,21 +69,30 @@ int main(void) {
         return 1;
     }
 
+    setenv("HAAS_ONLINK_APP", "1", 1);
+    signal(SIGTERM, forward);
+    signal(SIGINT, forward);
+    signal(SIGHUP, forward);
+    int code = 1;
+    for (int run = 0; run <= MAX_RELAUNCH; run++) {
+        code = run_child(python, logpath, logdir, msg, sizeof msg);
+        if (code != RELAUNCH_EXIT_CODE) break;
+    }
+    return code == RELAUNCH_EXIT_CODE ? 0 : code;
+}
+
+static int run_child(const char *python, const char *logpath, const char *logdir, char *msg, size_t msgsz) {
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&fa, 1, logpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     posix_spawn_file_actions_adddup2(&fa, 1, 2);
 
-    signal(SIGTERM, forward);
-    signal(SIGINT, forward);
-    signal(SIGHUP, forward);
-
-    char *argv[] = {python, "-m", "haas_onlink", NULL};
+    char *argv[] = {(char *)python, "-m", "haas_onlink", NULL};
     int rc = posix_spawn(&child, python, &fa, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
     if (rc != 0) {
-        snprintf(msg, sizeof msg, "本体を起動できませんでした(%s)。\nログ: %s", strerror(rc), logdir);
+        snprintf(msg, msgsz, "本体を起動できませんでした(%s)。\nログ: %s", strerror(rc), logdir);
         alert(msg);
         return 1;
     }
@@ -92,7 +107,7 @@ int main(void) {
     if (WIFSIGNALED(status)) {
         int sig = WTERMSIG(status);
         if (sig != SIGTERM && sig != SIGINT && sig != SIGHUP) {
-            snprintf(msg, sizeof msg, "Haas-onLinK が異常終了しました(シグナル %d)。\nログ: %s", sig, logdir);
+            snprintf(msg, msgsz, "Haas-onLinK が異常終了しました(シグナル %d)。\nログ: %s", sig, logdir);
             alert(msg);
         }
         return 128 + sig;

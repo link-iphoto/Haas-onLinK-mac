@@ -173,6 +173,21 @@ def main(argv=None) -> int:
         from .ui import VOCAB_MENU_TITLE, VOCAB_STRENGTH_LEVELS, Panel, StatusIcon, UiHub
 
         key_label = KEY_LABELS[cfg.hold_key]
+        from . import permissions as perm
+
+        if not perm.all_ready():
+            # First run (or a permission was switched off): ask for each one, then restart.
+            log.info("permissions missing (accessibility=%s, input monitoring=%s); showing setup",
+                     perm.ax_ok(), perm.listen_ok())
+            if not perm.PermissionWindow(nsapp).run():
+                log.info("setup closed without restarting")
+                return 1
+            if perm.running_as_app():
+                return perm.RELAUNCH_EXIT_CODE  # the launcher starts the app again
+            _alert("Haas-onLinK", "許可を確認しました。Haas-onLinK を起動し直してください。")
+            return 0
+        if perm.mic_status() == perm.MIC_UNDETERMINED:
+            perm.request_mic()  # only the system question; nothing is recorded
         if not can_post_events():
             request_accessibility()
             log.error("not trusted for Accessibility")

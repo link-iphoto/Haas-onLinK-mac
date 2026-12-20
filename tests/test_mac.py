@@ -303,3 +303,46 @@ def test_discard_does_not_deadlock_with_main_thread_calls():
     time.sleep(0.05)  # worker is now waiting for the main thread (no run loop runs in tests)
     c._join(t, 2.0)
     assert result["v"] == "ok" and result["dt"] < 0.5
+
+
+def test_permission_next_action_order():
+    from haas_onlink.permissions import MIC_DENIED, MIC_GRANTED, MIC_UNDETERMINED, next_action
+
+    assert next_action(False, False, MIC_UNDETERMINED, set()) == "ax"
+    assert next_action(False, False, MIC_UNDETERMINED, {"ax"}) == "wait"
+    assert next_action(True, False, MIC_UNDETERMINED, {"ax"}) == "listen"
+    assert next_action(True, False, MIC_UNDETERMINED, {"ax", "listen"}) == "wait"
+    assert next_action(True, True, MIC_UNDETERMINED, {"ax", "listen"}) == "mic"
+    assert next_action(True, True, MIC_UNDETERMINED, {"ax", "listen", "mic"}) == "wait"
+    assert next_action(True, True, MIC_GRANTED, set()) == "done"
+    assert next_action(True, True, MIC_DENIED, set()) == "done"  # can be switched on later
+
+
+def test_permission_window_walks_through_and_finishes():
+    from AppKit import NSApplication
+
+    from haas_onlink import permissions as perm
+
+    app = NSApplication.sharedApplication()
+    st = {"ax": False, "listen": False, "mic": perm.MIC_UNDETERMINED}
+    asked, opened = [], []
+    w = perm.PermissionWindow(
+        app,
+        status_fns={k: (lambda k=k: st[k]) for k in st},
+        requests={"ax": lambda: asked.append("ax"), "listen": lambda: asked.append("listen"),
+                  "mic": lambda cb=None: asked.append("mic")},
+        opener=opened.append,
+    )
+    w.build()  # not shown
+    w.tick()
+    w.tick()
+    assert asked == ["ax"] and opened == ["ax"]  # asked once, then waits
+    st["ax"] = True
+    w.tick()
+    assert asked == ["ax", "listen"] and opened == ["ax", "listen"]
+    st["listen"] = True
+    w.tick()
+    assert asked[-1] == "mic" and w.result is None
+    st["mic"] = perm.MIC_GRANTED
+    w.tick()
+    assert w.result is True
