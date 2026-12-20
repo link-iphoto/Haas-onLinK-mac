@@ -78,6 +78,7 @@ class Controller:
         modifier_wait_seconds: float = 3.0,
         rctrl_down_fn: Callable[[], bool] | None = None,
         ime=None,
+        while_waiting: Callable[[], None] | None = None,
         rshift_down_fn: Callable[[], bool] | None = None,
         correction_window_seconds: float = 30,
         correction_max_backspace: int = 40,
@@ -105,6 +106,9 @@ class Controller:
         self._corr_count = 0
         self._ime = ime if ime is not None else NullIme()
         self._ime_session: ImeSession | None = None
+        # Called repeatedly while this (main) thread waits for the recording thread; the Mac app
+        # runs queued main-thread work (input-source switching) there so the two never deadlock.
+        self._while_waiting = while_waiting
         self._rctrl_down_fn = rctrl_down_fn
         self._lost_up_ticks = 0
         self._session = None
@@ -251,7 +255,19 @@ class Controller:
         self.request_stop("abort")
         t = self._thread
         if t is not None:
+            self._join(t, timeout)
+
+    def _join(self, t: threading.Thread, timeout: float) -> None:
+        if self._while_waiting is None:
             t.join(timeout)
+            return
+        end = time.monotonic() + timeout
+        while t.is_alive() and time.monotonic() < end:
+            try:
+                self._while_waiting()
+            except Exception:
+                log.exception("while_waiting failed")
+            t.join(0.005)
 
     def wait_idle(self, timeout: float = 5.0) -> bool:
         t = self._thread
@@ -266,7 +282,7 @@ class Controller:
         self.request_stop(reason)
         t = self._thread
         if t is not None and t is not threading.current_thread():
-            t.join(timeout)
+            self._join(t, timeout)
 
     def _dispatch(self, act: str) -> None:
         if act == START_PTT:

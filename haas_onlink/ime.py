@@ -20,6 +20,24 @@ log = logging.getLogger("haas_onlink.ime")
 
 MAIN_TIMEOUT = 0.5  # seconds to wait for the main thread
 
+# Calls queued for the main thread. Drained by the run loop (callAfter) and also by
+# run_main_tasks(), which the main thread calls while it waits for the recording thread: otherwise
+# the two would wait on each other (main joins the worker; the worker waits for main).
+_main_tasks: "list[Callable[[], None]]" = []
+_main_lock = threading.Lock()
+
+
+def run_main_tasks() -> None:
+    """Run queued main-thread calls now (main thread only; no-op elsewhere)."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    while True:
+        with _main_lock:
+            if not _main_tasks:
+                return
+            task = _main_tasks.pop(0)
+        task()
+
 def on_main(fn: Callable[[], object], timeout: float = MAIN_TIMEOUT):
     """Run fn on the main thread and return its result (raises TimeoutError / fn's exception)."""
     if threading.current_thread() is threading.main_thread():
@@ -37,8 +55,13 @@ def on_main(fn: Callable[[], object], timeout: float = MAIN_TIMEOUT):
         finally:
             done.set()
 
-    AppHelper.callAfter(run)
+    with _main_lock:
+        _main_tasks.append(run)
+    AppHelper.callAfter(run_main_tasks)
     if not done.wait(timeout):
+        with _main_lock:  # not started yet: never run it late (e.g. switch the input source afterwards)
+            if run in _main_tasks:
+                _main_tasks.remove(run)
         raise TimeoutError("main thread did not answer")
     if "e" in box:
         raise box["e"]

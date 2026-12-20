@@ -276,3 +276,30 @@ def test_quit_on_q_calls_back_once():
     called = []
     app._quit_on_q(lambda: called.append(1), io.StringIO("hello\nq\nq\n"))
     assert called == [1]
+
+
+def test_discard_does_not_deadlock_with_main_thread_calls():
+    """Main thread joins the worker while the worker waits for a main-thread call (IME)."""
+    import threading
+    import time
+
+    from haas_onlink import ime
+    from haas_onlink.controller import Controller
+
+    result = {}
+
+    def worker():
+        t0 = time.monotonic()
+        try:
+            result["v"] = ime.on_main(lambda: "ok", timeout=2.0)
+        except Exception as e:  # pragma: no cover
+            result["v"] = e
+        result["dt"] = time.monotonic() - t0
+
+    c = Controller.__new__(Controller)  # only _join is exercised
+    c._while_waiting = ime.run_main_tasks
+    t = threading.Thread(target=worker)
+    t.start()
+    time.sleep(0.05)  # worker is now waiting for the main thread (no run loop runs in tests)
+    c._join(t, 2.0)
+    assert result["v"] == "ok" and result["dt"] < 0.5

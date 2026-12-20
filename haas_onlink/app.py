@@ -164,7 +164,7 @@ def main(argv=None) -> int:
         from .controller import Controller, State
         from .correction import CorrectionLog
         from .focus import FocusGuard, FrontApp, remote_checker
-        from .ime import MacIme
+        from .ime import MacIme, run_main_tasks
         from .keyhook import DEV_RSHIFT, HOLD_DEV_BITS, HOLD_KEYCODES, RSHIFT_KEYCODE, KeyTap, PassthroughGate
         from .live_insert import LiveInserter
         from .mac_input import can_post_events, modifiers_down, request_accessibility, send_edit
@@ -270,6 +270,7 @@ def main(argv=None) -> int:
             log_text=cfg.log_text,
             engine_ready=False,
             ime=MacIme(),
+            while_waiting=run_main_tasks,
             key_label=key_label,
         )
         refs["controller"] = controller
