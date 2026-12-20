@@ -255,17 +255,6 @@ def test_physical_key_trusts_tap_until_seen(monkeypatch):
     assert pk() is False  # reliable now
 
 
-def test_console_notifier_lines():
-    out = io.StringIO()
-    n = app.ConsoleNotifier(out)
-    n.set_state("idle", "準備完了")
-    n.set_text("こんにちは")
-    n.set_state("hidden", "")
-    n.set_last_result("x")
-    v = out.getvalue()
-    assert "[idle] 準備完了\n" in v and "» こんにちは" in v and n.last_result == "x"
-
-
 @pytest.mark.parametrize("label", ["right_command", "right_option", "right_control"])
 def test_key_labels(label):
     assert app.KEY_LABELS[label].startswith("右")
@@ -280,11 +269,10 @@ def test_right_control_as_hold_key():
     assert app.KEY_LABELS["right_control"] == "右Control"
 
 
-def test_fit_tail_never_exceeds_columns():
-    s = "ちゃんと文字入ってる、いけるいける。順調やね。abc"
-    for cols in (10, 21, 40, 200):
-        out = app.fit_tail(s, cols)
-        assert app.display_width(out) <= cols
-        assert out.endswith("abc")
-    assert app.fit_tail("短い", 10) == "短い"
-    assert app.display_width("あa") == 3
+
+def test_quit_on_q_calls_back_once():
+    import io
+
+    called = []
+    app._quit_on_q(lambda: called.append(1), io.StringIO("hello\nq\nq\n"))
+    assert called == [1]

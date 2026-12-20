@@ -1,6 +1,6 @@
-"""Application wiring (Step 2: console notifier; panel and menu bar come in Step 3).
+"""Application wiring: menu bar icon + panel + event tap + controller + ASR engine.
 
-Main thread: NSRunLoop (needed for TIS input-source calls) + a 20 ms timer that feeds key events
+Main thread: NSApplication run loop (AppKit, TIS input-source calls) + a 20 ms timer that feeds key events
 to the controller. Event tap: its own thread. Recording/recognition: the controller's thread.
 
     .venv/bin/python -m haas_onlink
@@ -12,11 +12,9 @@ import fcntl
 import logging
 import os
 import queue
-import shutil
 import sys
 import threading
 import time
-import unicodedata
 
 from .config import PROJECT_ROOT, Config, load_config
 from .logging_setup import LOG_DIR, setup_logging
@@ -25,59 +23,6 @@ log = logging.getLogger("haas_onlink.app")
 
 KEY_LABELS = {"right_command": "右Command", "right_option": "右Option", "right_control": "右Control"}
 TAP_WATCHDOG_SECONDS = 1.0
-
-
-def display_width(text: str) -> int:
-    """Terminal columns: East Asian wide/full-width characters take two."""
-    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
-
-
-def fit_tail(text: str, cols: int) -> str:
-    """The end of `text` that fits in `cols` columns, with a leading … when cut."""
-    text = text.replace("\n", " ")
-    if display_width(text) <= cols:
-        return text
-    out, w = [], 1  # 1 column for the …
-    for c in reversed(text):
-        cw = display_width(c)
-        if w + cw > cols:
-            break
-        out.append(c)
-        w += cw
-    return "…" + "".join(reversed(out))
-
-
-class ConsoleNotifier:
-    """Prints state changes on their own line and the live text on one rewritten line."""
-
-    def __init__(self, out=sys.stdout):
-        self._out = out
-        self._lock = threading.Lock()
-        self._live = False
-        self.last_result = ""
-
-    def _line(self, s: str, live: bool) -> None:
-        with self._lock:
-            if self._live:
-                self._out.write("\r\033[K")
-            self._out.write(s if live else s + "\n")
-            self._out.flush()
-            self._live = live
-
-    def set_state(self, state: str, message: str) -> None:
-        if state == "hidden" or not message:
-            if self._live:
-                self._line("", True)
-            return
-        self._line(f"[{state}] {message}", False)
-
-    def set_text(self, text: str) -> None:
-        # The rewritten line must never wrap: \r only returns to the start of the last line.
-        cols = shutil.get_terminal_size((80, 24)).columns
-        self._line("  » " + fit_tail(text, max(10, cols - 6)), True)
-
-    def set_last_result(self, text: str) -> None:
-        self.last_result = text
 
 
 class PhysicalKey:
@@ -100,19 +45,25 @@ class PhysicalKey:
         return down or not self.seen
 
 
-def _quit_on_q(stdin=None) -> None:
+def _quit_on_q(request_quit, stdin=None) -> None:
     """'q' + Enter in the terminal quits, like Ctrl+C (which a remote keyboard may not send)."""
-    import signal
-
     stdin = stdin or sys.stdin
     try:
         for line in stdin:
             if line.strip().lower() in ("q", "quit", "exit"):
                 log.info("quit requested from the terminal")
-                os.kill(os.getpid(), signal.SIGINT)
+                request_quit()
                 return
     except Exception:
         log.debug("stdin reader stopped", exc_info=True)
+
+
+def install_quit_signals(request_quit) -> None:
+    """Ctrl+C / SIGTERM request a clean quit. Python runs the handler at the next timer tick."""
+    import signal
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda signum, frame: request_quit())
 
 
 def _single_instance():
@@ -129,6 +80,61 @@ def _single_instance():
     return f
 
 
+def _alert(title: str, text: str) -> None:
+    """Startup errors: log + terminal + a dialog (the app may run without a terminal later)."""
+    print(f"⚠ {text}")
+    try:
+        from AppKit import NSAlert, NSApplication
+
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        a = NSAlert.alloc().init()
+        a.setMessageText_(title)
+        a.setInformativeText_(text)
+        a.runModal()
+    except Exception:
+        log.exception("could not show the alert")
+
+
+def _delegate_class():
+    import objc
+    from Foundation import NSObject
+
+    try:
+        return objc.lookUpClass("HaasAppDelegate")
+    except objc.nosuchclass_error:
+        pass
+
+    class HaasAppDelegate(NSObject):
+        def initWithCleanup_(self, cleanup):
+            self = objc.super(HaasAppDelegate, self).init()
+            if self is None:
+                return None
+            self.cleanup = cleanup
+            return self
+
+        def applicationWillTerminate_(self, note):
+            self.cleanup()
+
+    return HaasAppDelegate
+
+
+def _open_folder(path) -> None:
+    from AppKit import NSWorkspace
+    from Foundation import NSURL
+
+    path.mkdir(parents=True, exist_ok=True)
+    NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
+
+
+def _copy_to_clipboard(text: str) -> None:
+    """Only on the user's explicit menu choice."""
+    from AppKit import NSPasteboard, NSPasteboardTypeString
+
+    pb = NSPasteboard.generalPasteboard()
+    pb.clearContents()
+    pb.setString_forType_(text, NSPasteboardTypeString)
+
+
 def main(argv=None) -> int:
     setup_logging()
     log.info("starting Haas-onLinK for Mac")
@@ -139,13 +145,18 @@ def main(argv=None) -> int:
         print(f"⚠ config.toml を読み込めませんでした。既定値で起動します: {e}")
         cfg = Config()
 
+    from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
+
+    nsapp = NSApplication.sharedApplication()
+    nsapp.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon
+
     lock = _single_instance()
     if lock is None:
-        print("Haas-onLinK はすでに起動しています。")
+        _alert("Haas-onLinK", "Haas-onLinK はすでに起動しています。")
         return 1
 
     try:
-        from PyObjCTools import AppHelper
+        from Foundation import NSTimer
 
         from .asr import HaasStreamEngine
         from .audio import Recorder
@@ -157,19 +168,54 @@ def main(argv=None) -> int:
         from .live_insert import LiveInserter
         from .mac_input import can_post_events, modifiers_down, request_accessibility, send_edit
         from .misdict import MisrecognitionStore
+        from .ui import Panel, StatusIcon, UiHub
 
         key_label = KEY_LABELS[cfg.hold_key]
         if not can_post_events():
             request_accessibility()
-            print(
-                "⚠ アクセシビリティの許可がありません。システム設定 →「プライバシーとセキュリティ」→"
-                "「アクセシビリティ」で、起動したアプリ(ターミナルなど)をオンにして、起動し直してください。"
-            )
             log.error("not trusted for Accessibility")
+            _alert(
+                "Haas-onLinK:許可が必要です",
+                "アクセシビリティの許可がありません。システム設定 →「プライバシーとセキュリティ」→"
+                "「アクセシビリティ」で、起動したアプリ(ターミナルなど)をオンにして、起動し直してください。",
+            )
             return 1
 
-        notifier = ConsoleNotifier()
         data_dir = PROJECT_ROOT / "data"
+        refs: dict = {}
+
+        def copy_last() -> None:
+            hub = refs["hub"]
+            text = hub.last_result
+            if not text:
+                hub.set_state("warn", "コピーできる結果がありません")
+                return
+            _copy_to_clipboard(text)
+            hub.set_state("idle", "最後の結果をクリップボードにコピーしました")
+
+        def open_dir(path):
+            def run() -> None:
+                try:
+                    _open_folder(path)
+                except Exception as e:
+                    log.exception("open folder failed")
+                    refs["hub"].set_state("warn", f"⚠ フォルダを開けませんでした: {e}")
+            return run
+
+        icon = StatusIcon(
+            [
+                ("最後の結果をコピー", copy_last),
+                ("訂正データのフォルダを開く", open_dir(data_dir)),
+                ("ログフォルダを開く", open_dir(LOG_DIR)),
+                None,
+                ("終了", lambda: nsapp.terminate_(None)),
+            ],
+            key_label,
+        )
+        panel = Panel(cfg.panel_position)
+        hub = UiHub(panel, icon, echo=lambda st, msg: print(f"[{st}] {msg}", flush=True))
+        refs["hub"] = hub
+
         engine = HaasStreamEngine(
             cfg.haas_root, cfg.model_dir, cfg.mode, cfg.vocabulary, cfg.vocab_alpha, cfg.threads
         )
@@ -180,7 +226,7 @@ def main(argv=None) -> int:
             engine=engine,
             inserter_factory=lambda: LiveInserter(send_edit, modifiers_down, cfg.max_backspace),
             guard=FocusGuard(),
-            notifier=notifier,
+            notifier=hub,
             rctrl_down_fn=PhysicalKey(hold_code, HOLD_DEV_BITS[hold_code]),
             rshift_down_fn=PhysicalKey(RSHIFT_KEYCODE, DEV_RSHIFT),
             correction_window_seconds=cfg.correction_window_seconds,
@@ -202,10 +248,11 @@ def main(argv=None) -> int:
             tap.start()
         except OSError as e:
             log.error("event tap failed: %s", e)
-            print(f"⚠ {e}")
+            icon.remove()
+            _alert("Haas-onLinK:許可が必要です", str(e))
             return 1
 
-        notifier.set_state("loading", "モデルを読み込み中…")
+        hub.set_state("loading", "モデルを読み込み中…")
 
         def load_engine() -> None:
             try:
@@ -213,19 +260,22 @@ def main(argv=None) -> int:
                 engine.warmup()
             except Exception as e:
                 log.exception("engine load failed")
-                notifier.set_state("error", f"⚠ モデルの読み込みに失敗しました: {e}(ログ: {LOG_DIR})")
+                hub.set_state("error", f"⚠ モデルの読み込みに失敗しました: {e}(ログ: {LOG_DIR})")
                 return
             controller.set_engine_ready(True)
-            notifier.set_state(
-                "idle",
-                f"準備完了({key_label}を押している間だけ録音、素早く2回でハンズフリー。終了は q + Enter)",
-            )
+            hub.engine_ready = True
+            hub.set_state("idle", f"準備完了({key_label}を押している間だけ録音、素早く2回でハンズフリー)")
 
         threading.Thread(target=load_engine, name="engine-load", daemon=True).start()
 
-        state = {"tap_t": time.monotonic(), "err_logged": False}
+        state = {"tap_t": time.monotonic(), "err_logged": False, "done": False}
+        quit_requested = threading.Event()
 
         def pump(_timer=None) -> None:
+            if quit_requested.is_set():
+                quit_requested.clear()
+                nsapp.terminate_(None)  # -> applicationWillTerminate_ -> cleanup
+                return
             try:
                 if tap.errors and not state["err_logged"]:
                     state["err_logged"] = True
@@ -245,24 +295,40 @@ def main(argv=None) -> int:
                 controller.tick()
             except Exception:
                 log.exception("pump error")
-
-        from Foundation import NSTimer
+            hub.pump()
 
         timer = NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.02, True, pump)
-        threading.Thread(target=_quit_on_q, name="stdin-quit", daemon=True).start()
-        try:
-            AppHelper.runConsoleEventLoop(installInterrupt=True)
-        finally:
+
+        def cleanup() -> None:
+            if state["done"]:
+                return
+            state["done"] = True
             log.info("shutting down")
-            timer.invalidate()
-            controller.shutdown()
-            tap.stop()
-            recorder.stop()
-            print("\n終了しました")
+            try:
+                timer.invalidate()
+                controller.shutdown()  # stops a recording; the microphone is closed
+                tap.stop()
+                recorder.stop()
+                icon.remove()
+                panel.hide()
+            except Exception:
+                log.exception("cleanup failed")
+            print("終了しました", flush=True)
+
+        delegate = _delegate_class().alloc().initWithCleanup_(cleanup)
+        nsapp.setDelegate_(delegate)
+        install_quit_signals(quit_requested.set)
+        threading.Thread(target=_quit_on_q, args=(quit_requested.set,), name="stdin-quit",
+                         daemon=True).start()
+        print("(メニューバーのマイクから「終了」、またはここで q + Enter で終了)", flush=True)
+        try:
+            nsapp.run()
+        finally:
+            cleanup()  # if the loop returns without terminate
         return 0
     except Exception as e:
         log.exception("fatal startup error")
-        print(f"⚠ 起動に失敗しました: {e}\n  ログ: {LOG_DIR}")
+        _alert("Haas-onLinK 起動エラー", f"起動に失敗しました: {e}\nログ: {LOG_DIR}")
         return 2
     finally:
         lock.close()
