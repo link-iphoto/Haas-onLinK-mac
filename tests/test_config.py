@@ -91,3 +91,32 @@ def test_passthrough_wrong_type_falls_back(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('passthrough_apps = "Jump Desktop"\n', encoding="utf-8")
     assert load_config(p).passthrough_apps == Config().passthrough_apps
+
+
+def test_bundled_mode_paths_and_defaults(tmp_path):
+    """The distributed app keeps settings in Application Support and uses the bundled model."""
+    import os
+    import subprocess
+    import sys
+
+    res = tmp_path / "Resources"
+    res.mkdir()
+    (res / "config.starter.toml").write_text('hold_key = "right_command"\nvocabulary = []\n', encoding="utf-8")
+    env = dict(os.environ, HOME=str(tmp_path), HAAS_ONLINK_BUNDLED="1", HAAS_ONLINK_RESOURCES=str(res))
+    code = (
+        "from haas_onlink import paths; from haas_onlink.config import load_config;"
+        "print(paths.ensure_user_config()); c = load_config();"
+        "print(paths.CONFIG_PATH); print(paths.LOG_DIR); print(c.model_dir); print(c.hold_key)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True,
+                         cwd=Path(__file__).resolve().parent.parent).stdout.splitlines()
+    assert out[0] == "True"
+    assert out[1] == str(tmp_path / "Library" / "Application Support" / "Haas-onLinK" / "config.toml")
+    assert out[2] == str(tmp_path / "Library" / "Logs" / "Haas-onLinK")
+    assert out[3] == str(res / "haas" / "models" / "Haas-ja-v1.5-int8")
+    assert out[4] == "right_command"
+
+
+def test_starter_config_parses():
+    data = tomllib.loads((Path(__file__).resolve().parent.parent / "packaging" / "config.starter.toml").read_text("utf-8"))
+    assert data["hold_key"] == "right_command" and data["vocabulary"] == []

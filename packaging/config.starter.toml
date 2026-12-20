@@ -1,0 +1,25 @@
+# Haas-onLinK の設定ファイル
+# メニューバーのマイク →「設定ファイルを開く…」で開ける。保存したら、Haas-onLinK を終了して起動し直すと反映される。
+# 書いていない項目は既定値で動く。
+
+# 録音に使うキー: "right_command"(右Command)/ "right_option"(右Option)/ "right_control"(右Control)
+# 押している間だけ録音し、離すと入力する。素早く2回押すとハンズフリー(もう1回押すと止まる)
+# Windows のキーボードからリモートでつなぐ場合は "right_control"(Windows の右Ctrl)
+hold_key = "right_command"
+
+# 使うマイクの名前(一部でよい)。"" ならシステムの既定の入力
+input_device = ""
+
+# カスタム語彙。正しく出したい固有名詞や略語を「表記=読み」で並べる(読みは「,」で複数可)
+# 例: vocabulary = ["IME=アイエムイー", "Haas-onLinK=ハースオンリンク"]
+# 語彙に入れた言葉は似た音を引き寄せる。普段使う別の言葉まで化けるようなら、語彙から外す
+vocabulary = []
+
+# 語彙の効き(メニュー →「語彙の効き」で変えると、この行が書き換わる)。0 = 自動
+vocab_alpha = 0.0
+
+# 状態パネルの位置: "bottom-center" / "bottom-left" / "bottom-right" / "top-center"
+panel_position = "bottom-center"
+
+# リモート画面のアプリが前面の時に、録音キーに反応しないアプリ(名前かバンドルID)。
+# 既定の一覧で足りない時だけ書く。例: passthrough_apps = ["Jump Desktop", "Windows App"]

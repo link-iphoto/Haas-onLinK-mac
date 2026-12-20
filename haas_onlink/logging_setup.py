@@ -6,9 +6,7 @@ import logging
 import logging.handlers
 from pathlib import Path
 
-from .config import PROJECT_ROOT
-
-LOG_DIR = PROJECT_ROOT / "logs"
+from .paths import LOG_DIR
 
 
 def setup_logging(log_dir: Path | None = None, level: int = logging.INFO) -> logging.Logger:

@@ -1,12 +1,13 @@
 /*
  * Haas-onLinK.app launcher.
  *
- * Starts `<project>/.venv/bin/python -m haas_onlink` as a child process and waits for it.
+ * Starts the bundled Python (`Contents/Resources/python`) with `-m haas_onlink` as a child process
+ * and waits for it. Everything the app needs is inside the bundle; settings and data live in
+ * ~/Library/Application Support/Haas-onLinK, logs in ~/Library/Logs/Haas-onLinK.
  * The app stays the parent on purpose: macOS attributes the child's Accessibility, Input
  * Monitoring and Microphone use to this app ("Haas-onLinK"), not to Python or Terminal.
  *
- * - The project folder is fixed at build time (-DPROJECT_ROOT=...).
- * - Child stdout/stderr go to logs/console.log; stdin is /dev/null.
+ * - Child stdout/stderr go to ~/Library/Logs/Haas-onLinK/console.log; stdin is /dev/null.
  * - SIGTERM/SIGINT/SIGHUP are forwarded to the child.
  * - Exit code 75 (first-run permission setup finished) starts the app again (at most 5 times).
  * - `Haas-onLinK --login-item status|on|off|settings`: "open at login" via SMAppService (the app's own
@@ -26,14 +27,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #define RELAUNCH_EXIT_CODE 75
 #define MAX_RELAUNCH 5
 
-#ifndef PROJECT_ROOT
-#error "build with -DPROJECT_ROOT=\"/path/to/Haas-onLinK-mac-app\""
-#endif
 
 extern char **environ;
 static pid_t child = 0;
@@ -89,31 +88,45 @@ static int login_item(const char *cmd) {
 
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "--login-item") == 0) return login_item(argv[2]);
-    const char *root = PROJECT_ROOT;
-    char python[4096], logdir[4096], logpath[4096], msg[8192];
-    snprintf(python, sizeof python, "%s/.venv/bin/python", root);
-    snprintf(logdir, sizeof logdir, "%s/logs", root);
+    char exe[4096], res[4096], python[4096], pypath[8192], logdir[4096], logpath[4096], msg[8192];
+    uint32_t exesz = sizeof exe;
+    if (_NSGetExecutablePath(exe, &exesz) != 0 || !realpath(exe, res)) {
+        alert("起動できませんでした(アプリの場所が分かりません)。");
+        return 1;
+    }
+    strlcpy(exe, res, sizeof exe);
+    /* .../Haas-onLinK.app/Contents/MacOS/Haas-onLinK -> .../Contents/Resources */
+    char *slash = strrchr(res, '/');
+    if (slash) *slash = 0;                       /* .../Contents/MacOS */
+    slash = strrchr(res, '/');
+    if (slash) strlcpy(slash, "/Resources", sizeof res - (slash - res));
+    snprintf(python, sizeof python, "%s/python/bin/python3", res);
+    snprintf(pypath, sizeof pypath, "%s/app:%s/site-packages", res, res);
+    const char *home = getenv("HOME");
+    if (!home) home = "/tmp";
+    snprintf(logdir, sizeof logdir, "%s/Library/Logs/Haas-onLinK", home);
     snprintf(logpath, sizeof logpath, "%s/console.log", logdir);
 
     if (access(python, X_OK) != 0) {
-        snprintf(msg, sizeof msg,
-                 "起動できませんでした。Python が見つかりません:\n%s\n\n"
-                 "プロジェクトのフォルダ(%s)を移動・削除していないか確認してください。",
-                 python, root);
+        snprintf(msg, sizeof msg, "起動できませんでした。アプリの中身が欠けています:\n%s\n\nHaas-onLinK を入れ直してください。",
+                 python);
         alert(msg);
         return 1;
     }
+    char lib[4096];
+    snprintf(lib, sizeof lib, "%s/Library/Logs", home);
+    mkdir(lib, 0755);
     mkdir(logdir, 0755);
-    if (chdir(root) != 0) {
-        snprintf(msg, sizeof msg, "プロジェクトのフォルダに入れませんでした:\n%s\n(%s)", root, strerror(errno));
-        alert(msg);
-        return 1;
-    }
+    chdir(home);
+    setenv("PYTHONPATH", pypath, 1);
+    setenv("PYTHONNOUSERSITE", "1", 1);
+    setenv("PYTHONDONTWRITEBYTECODE", "1", 1);  /* the bundle is signed and read-only */
+    unsetenv("PYTHONHOME");
+    setenv("HAAS_ONLINK_BUNDLED", "1", 1);
+    setenv("HAAS_ONLINK_RESOURCES", res, 1);
 
     setenv("HAAS_ONLINK_APP", "1", 1);
-    char exe[4096];
-    uint32_t exesz = sizeof exe;
-    if (_NSGetExecutablePath(exe, &exesz) == 0) setenv("HAAS_ONLINK_APP_EXE", exe, 1);
+    setenv("HAAS_ONLINK_APP_EXE", exe, 1);
     signal(SIGTERM, forward);
     signal(SIGINT, forward);
     signal(SIGHUP, forward);

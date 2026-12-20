@@ -9,7 +9,7 @@ from pathlib import Path
 
 log = logging.getLogger("haas_onlink.config")
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from .paths import BUNDLED, BUNDLED_HAAS_ROOT, BUNDLED_MODEL_DIR, CONFIG_PATH, PROJECT_ROOT  # noqa: F401
 
 PANEL_POSITIONS = ("bottom-center", "bottom-left", "bottom-right", "top-center")
 HOLD_KEYS = ("right_command", "right_option", "right_control")
@@ -67,7 +67,7 @@ def save_config_value(key: str, value: float, path: str | Path | None = None) ->
     import re
     import tempfile
 
-    p = Path(path) if path else PROJECT_ROOT / "config.toml"
+    p = Path(path) if path else CONFIG_PATH
     new_line = f"{key} = {float(value)!r}"
     if p.is_file():
         raw = p.read_bytes().decode("utf-8")
@@ -101,7 +101,10 @@ def save_config_value(key: str, value: float, path: str | Path | None = None) ->
 def load_config(path: str | Path | None = None) -> Config:
     """Load config. Missing file -> defaults. Unknown/invalid keys are ignored with a warning."""
     cfg = Config()
-    p = Path(path) if path else PROJECT_ROOT / "config.toml"
+    if BUNDLED:  # the distributed app carries its own model and Haas code
+        cfg.haas_root, cfg.model_dir = str(BUNDLED_HAAS_ROOT), str(BUNDLED_MODEL_DIR)
+        cfg.hold_key = "right_command"
+    p = Path(path) if path else CONFIG_PATH
     if not p.is_file():
         return cfg
     with open(p, "rb") as f:

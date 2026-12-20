@@ -16,8 +16,9 @@ import sys
 import threading
 import time
 
-from .config import PROJECT_ROOT, Config, load_config
+from .config import load_config
 from .logging_setup import LOG_DIR, setup_logging
+from .paths import CONFIG_PATH, DATA_DIR, ensure_user_config
 
 log = logging.getLogger("haas_onlink.app")
 
@@ -138,12 +139,16 @@ def _copy_to_clipboard(text: str) -> None:
 def main(argv=None) -> int:
     setup_logging()
     log.info("starting Haas-onLinK for Mac")
+    config_warning = ""
     try:
+        if ensure_user_config():
+            log.info("created the starter settings file")
         cfg = load_config()
     except Exception as e:
         log.exception("config load failed; using defaults")
-        print(f"⚠ config.toml を読み込めませんでした。既定値で起動します: {e}")
-        cfg = Config()
+        config_warning = f"⚠ 設定ファイルを読み込めなかったため、既定値で動いています: {e}"
+        print(config_warning)
+        cfg = load_config(CONFIG_PATH.with_name("(none)"))  # defaults (incl. the bundled model paths)
 
     from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
 
@@ -198,7 +203,7 @@ def main(argv=None) -> int:
             )
             return 1
 
-        data_dir = PROJECT_ROOT / "data"
+        data_dir = DATA_DIR
         refs: dict = {}
 
         def copy_last() -> None:
@@ -209,6 +214,22 @@ def main(argv=None) -> int:
                 return
             _copy_to_clipboard(text)
             hub.set_state("idle", "最後の結果をクリップボードにコピーしました")
+
+        def open_config() -> None:
+            try:
+                ensure_user_config()
+                if not CONFIG_PATH.exists():
+                    from .config import save_config_value
+
+                    save_config_value("vocab_alpha", cfg.vocab_alpha)  # creates a minimal file
+                from AppKit import NSWorkspace
+
+                if not NSWorkspace.sharedWorkspace().openFile_withApplication_(str(CONFIG_PATH), "TextEdit"):
+                    raise OSError("テキストエディットで開けませんでした")
+                refs["hub"].set_state("idle", "設定を保存したら、Haas-onLinK を終了して起動し直すと反映されます")
+            except Exception as e:
+                log.exception("open config failed")
+                refs["hub"].set_state("warn", f"⚠ 設定ファイルを開けませんでした: {e}")
 
         def open_dir(path):
             def run() -> None:
@@ -281,6 +302,7 @@ def main(argv=None) -> int:
                 (VOCAB_MENU_TITLE, (get_strength, set_strength)),
                 None,
                 ("最後の結果をコピー", copy_last),
+                ("設定ファイルを開く…", open_config),
                 ("訂正データのフォルダを開く", open_dir(data_dir)),
                 ("ログフォルダを開く", open_dir(LOG_DIR)),
                 None,
@@ -349,6 +371,8 @@ def main(argv=None) -> int:
             controller.set_engine_ready(True)
             hub.engine_ready = True
             hub.set_state("idle", f"準備完了({key_label}を押している間だけ録音、素早く2回でハンズフリー)")
+            if config_warning:
+                hub.set_state("warn", config_warning)
 
         threading.Thread(target=load_engine, name="engine-load", daemon=True).start()
 
