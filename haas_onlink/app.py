@@ -170,7 +170,7 @@ def main(argv=None) -> int:
         from .mac_input import can_post_events, modifiers_down, request_accessibility, send_edit
         from .misdict import MisrecognitionStore
         from .misdict_window import MisdictWindow, install_edit_menu
-        from .ui import VOCAB_MENU_TITLE, VOCAB_STRENGTH_LEVELS, Panel, StatusIcon, UiHub
+        from .ui import VOCAB_MENU_TITLE, VOCAB_STRENGTH_LEVELS, Panel, Toggle, StatusIcon, UiHub
 
         key_label = KEY_LABELS[cfg.hold_key]
         from . import permissions as perm
@@ -242,6 +242,34 @@ def main(argv=None) -> int:
                 label = next((lab for lab, v in VOCAB_STRENGTH_LEVELS if v == alpha), f"{alpha:g}")
                 refs["hub"].set_state("idle", f"語彙の効き:{label}(次の録音から)")
 
+        login = {"state": perm.LOGIN_UNAVAILABLE}
+        try:
+            login["state"] = perm.login_item("status")
+        except Exception:
+            log.exception("login item status failed")
+
+        def login_on() -> bool:
+            return login["state"] in (perm.LOGIN_ENABLED, perm.LOGIN_APPROVAL)
+
+        def set_login(on: bool) -> None:
+            if login["state"] == perm.LOGIN_UNAVAILABLE:
+                refs["hub"].set_state("warn", "ターミナルから起動している時は使えません(Haas-onLinK.app で起動してください)")
+                return
+            try:
+                login["state"] = perm.login_item("on" if on else "off")
+            except Exception as e:
+                log.exception("login item change failed")
+                refs["hub"].set_state("warn", f"⚠ 自動起動を切り替えられませんでした: {e}")
+                return
+            log.info("open at login: %s", login["state"])
+            if login["state"] == perm.LOGIN_APPROVAL:
+                refs["hub"].set_state("warn", "システム設定の「ログイン時に開く」で Haas-onLinK をオンにしてください")
+                perm.login_item("settings")
+            elif login["state"] == perm.LOGIN_ENABLED:
+                refs["hub"].set_state("idle", "Mac にログインした時に、自動で起動します")
+            else:
+                refs["hub"].set_state("idle", "自動では起動しません")
+
         misdict = MisrecognitionStore(data_dir / "misrecognition.json")
         engine = HaasStreamEngine(
             cfg.haas_root, cfg.model_dir, cfg.mode, cfg.vocabulary, cfg.vocab_alpha, cfg.threads
@@ -255,6 +283,8 @@ def main(argv=None) -> int:
                 ("最後の結果をコピー", copy_last),
                 ("訂正データのフォルダを開く", open_dir(data_dir)),
                 ("ログフォルダを開く", open_dir(LOG_DIR)),
+                None,
+                ("ログイン時に自動で起動", Toggle(login_on, set_login)),
                 None,
                 ("終了", lambda: nsapp.terminate_(None)),
             ],

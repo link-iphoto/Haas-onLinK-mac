@@ -56,6 +56,14 @@ PANEL_W, PANEL_H, MARGIN = 560, 74, 16
 ERROR_ICON_SECONDS = 8.0
 
 
+class Toggle:
+    """Menu entry with a check mark: get() -> bool, set(bool)."""
+
+    def __init__(self, get: Callable[[], bool], set: Callable[[bool], None]):
+        self.get = get
+        self.set = set
+
+
 # ---- pure helpers (tested) ----
 def is_custom_alpha(value: float) -> bool:
     return all(abs(value - v) > _ALPHA_TOL for _, v in VOCAB_STRENGTH_LEVELS)
@@ -312,6 +320,7 @@ class StatusIcon:
         menu = NSMenu.alloc().init()
         menu.setAutoenablesItems_(False)
         target = _menu_target_class().alloc().initWithHandlers_(handlers)
+        toggles: list = []
         for i, entry in enumerate(items):
             if entry is None:
                 menu.addItem_(NSMenuItem.separatorItem())
@@ -323,8 +332,22 @@ class StatusIcon:
             mi = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "fire:", "")
             mi.setTarget_(target)
             mi.setTag_(i)
-            handlers[i] = fn
+            if isinstance(fn, Toggle):
+                handlers[i] = (lambda tg: lambda: tg.set(not tg.get()))(fn)
+                toggles.append((mi, fn))
+            else:
+                handlers[i] = fn
             menu.addItem_(mi)
+
+        def refresh_toggles() -> None:
+            from AppKit import NSControlStateValueOff, NSControlStateValueOn
+
+            for mi, tg in toggles:
+                mi.setState_(NSControlStateValueOn if tg.get() else NSControlStateValueOff)
+
+        handlers["refresh"] = refresh_toggles
+        menu.setDelegate_(target)
+        refresh_toggles()
         self._target = target  # keep alive: NSMenuItem holds its target weakly
         self._item.setMenu_(menu)
         self._icons: dict = {}

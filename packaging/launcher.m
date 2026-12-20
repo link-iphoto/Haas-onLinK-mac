@@ -9,9 +9,15 @@
  * - Child stdout/stderr go to logs/console.log; stdin is /dev/null.
  * - SIGTERM/SIGINT/SIGHUP are forwarded to the child.
  * - Exit code 75 (first-run permission setup finished) starts the app again (at most 5 times).
+ * - `Haas-onLinK --login-item status|on|off|settings`: "open at login" via SMAppService (the app's own
+ *   registration must come from the app's main executable, so the Python side calls this).
+ *   Prints enabled / disabled / requires_approval / not_found / error:<text>.
  * - Never fails silently: a start failure or abnormal exit shows a dialog.
  */
+#import <Foundation/Foundation.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <mach-o/dyld.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -47,7 +53,42 @@ static void alert(const char *msg) {
     if (text) CFRelease(text);
 }
 
-int main(void) {
+static const char *status_name(SMAppServiceStatus st) {
+    switch (st) {
+        case SMAppServiceStatusEnabled: return "enabled";
+        case SMAppServiceStatusRequiresApproval: return "requires_approval";
+        case SMAppServiceStatusNotFound: return "not_found";
+        default: return "disabled";
+    }
+}
+
+static int login_item(const char *cmd) {
+    @autoreleasepool {
+        SMAppService *svc = [SMAppService mainAppService];
+        NSError *err = nil;
+        if (strcmp(cmd, "on") == 0) {
+            if (![svc registerAndReturnError:&err]) {
+                printf("error:%s\n", err.localizedDescription.UTF8String);
+                return 1;
+            }
+        } else if (strcmp(cmd, "off") == 0) {
+            if (![svc unregisterAndReturnError:&err]) {
+                printf("error:%s\n", err.localizedDescription.UTF8String);
+                return 1;
+            }
+        } else if (strcmp(cmd, "settings") == 0) {
+            [SMAppService openSystemSettingsLoginItems];
+        } else if (strcmp(cmd, "status") != 0) {
+            printf("error:unknown command\n");
+            return 2;
+        }
+        printf("%s\n", status_name(svc.status));
+        return 0;
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "--login-item") == 0) return login_item(argv[2]);
     const char *root = PROJECT_ROOT;
     char python[4096], logdir[4096], logpath[4096], msg[8192];
     snprintf(python, sizeof python, "%s/.venv/bin/python", root);
@@ -70,6 +111,9 @@ int main(void) {
     }
 
     setenv("HAAS_ONLINK_APP", "1", 1);
+    char exe[4096];
+    uint32_t exesz = sizeof exe;
+    if (_NSGetExecutablePath(exe, &exesz) == 0) setenv("HAAS_ONLINK_APP_EXE", exe, 1);
     signal(SIGTERM, forward);
     signal(SIGINT, forward);
     signal(SIGHUP, forward);

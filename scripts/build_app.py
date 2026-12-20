@@ -2,7 +2,8 @@
 clang, codesign, iconutil (Xcode Command Line Tools). Nothing is downloaded.
 
     .venv/bin/python scripts/build_app.py          # refuses to overwrite an existing app
-    .venv/bin/python scripts/build_app.py --force  # rebuild (macOS may ask for the permissions again)
+    .venv/bin/python scripts/build_app.py --force  # rebuild (keeps permissions when signed with the
+                                                   # local certificate, see make_signing_cert.py)
 
 The app runs this project's .venv and code in place: do not move the project folder. Python code
 changes need no rebuild; they apply at the next launch.
@@ -23,7 +24,13 @@ sys.path.insert(0, str(ROOT))
 
 APP_NAME = "Haas-onLinK"
 BUNDLE_ID = "local.haas-onlink.mac"  # local identifier, not a real organization's
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+SIGN_IDENTITY = "Haas-onLinK Local Signing"  # scripts/make_signing_cert.py; stable across rebuilds
+
+
+def signing_identity_exists() -> bool:
+    out = subprocess.run(["security", "find-identity", "-p", "codesigning"], capture_output=True, text=True).stdout
+    return f'"{SIGN_IDENTITY}"' in out
 
 
 def info_plist() -> dict:
@@ -95,12 +102,17 @@ def build(force: bool) -> Path:
         plistlib.dump(info_plist(), f)
     root_literal = '"' + str(ROOT).replace("\\", "\\\\").replace('"', '\\"') + '"'
     subprocess.run(
-        ["clang", "-O2", "-Wall", "-Werror", f"-DPROJECT_ROOT={root_literal}", "-framework", "CoreFoundation",
-         "-mmacosx-version-min=13.0", "-o", str(macos / APP_NAME), str(ROOT / "packaging" / "launcher.c")],
+        ["clang", "-O2", "-Wall", "-Werror", "-fobjc-arc", f"-DPROJECT_ROOT={root_literal}",
+         "-framework", "CoreFoundation", "-framework", "Foundation", "-framework", "ServiceManagement",
+         "-mmacosx-version-min=13.0", "-o", str(macos / APP_NAME), str(ROOT / "packaging" / "launcher.m")],
         check=True,
     )
     write_icns(res / "AppIcon.icns")
-    subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", BUNDLE_ID, str(app)], check=True)
+    identity = SIGN_IDENTITY if signing_identity_exists() else "-"
+    if identity == "-":
+        print("署名用の証明書が無いので簡易署名にします(作り直すと許可の出し直しが要ります)。"
+              "証明書は scripts/make_signing_cert.py で作れます。")
+    subprocess.run(["codesign", "--force", "--sign", identity, "--identifier", BUNDLE_ID, str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
     return app
 

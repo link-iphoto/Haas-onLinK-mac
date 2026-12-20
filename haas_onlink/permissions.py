@@ -174,6 +174,9 @@ def _target_class():
         def restart_(self, sender):
             self._safe(self.owner.finish, True)
 
+        def toggleLogin_(self, sender):
+            self._safe(self.owner.toggle_login, bool(sender.state()))
+
         def quit_(self, sender):
             self._safe(self.owner.finish, False)
 
@@ -187,7 +190,8 @@ def _target_class():
 
 
 ROWS = [
-    ("ax", "アクセシビリティ", "文字の入力と、入力欄・パスワード欄の確認に使います"),
+    ("ax", "アクセシビリティ",
+     "文字の入力と、入力欄・パスワード欄の確認に使います(設定では「システムとアプリの保護の上書き」)"),
     ("listen", "入力監視", "録音キー(押している間だけ録音)を見分けるのに使います"),
     ("mic", "マイク", "録音キーを押している間だけ使います。音声は保存も送信もしません"),
 ]
@@ -196,11 +200,13 @@ ROWS = [
 class PermissionWindow:
     """Main thread. run() blocks in the app's run loop until finished; returns True to restart."""
 
-    def __init__(self, nsapp, status_fns=None, requests=None, opener=open_settings):
+    def __init__(self, nsapp, status_fns=None, requests=None, opener=open_settings, login_fn=None):
         self._app = nsapp
         self._status = status_fns or {"ax": ax_ok, "listen": listen_ok, "mic": mic_status}
         self._requests = requests or {"ax": request_ax, "listen": request_listen, "mic": request_mic}
         self._open = opener
+        self._login = login_fn or login_item
+        self.ready = False  # permissions done; waiting for 「始める」
         self.requested: set = set()
         self.result: bool | None = None
         self._win = None
@@ -216,7 +222,7 @@ class PermissionWindow:
             NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskTitled,
         )
 
-        W, H = 560, 330
+        W, H = 640, 420
         self._target = t = _target_class().alloc().initWithOwner_(self)
         win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, W, H), NSWindowStyleMaskTitled | NSWindowStyleMaskClosable, NSBackingStoreBuffered, False
@@ -254,14 +260,33 @@ class PermissionWindow:
         actions = {"ax": "openAx:", "listen": "openListen:", "mic": "openMic:"}
         for key, name, why in ROWS:
             label(name, 20, y + 14, 150, 20, bold=True)
-            label(why, 20, y - 4, 380, 18, size=11, color=NSColor.secondaryLabelColor())
-            self._labels[key] = label("", 330, y + 14, 100, 20)
+            label(why, 20, y - 4, W - 160, 18, size=11, color=NSColor.secondaryLabelColor())
+            self._labels[key] = label("", W - 250, y + 14, 100, 20)
             button("設定を開く", W - 20 - 110, y + 4, 110, actions[key])
             y -= 56
-        self._note = label("オンになると、自動で起動し直します。", 20, 52, W - 40, 20, size=12,
+        from AppKit import NSBox, NSButtonTypeSwitch
+
+        sep = NSBox.alloc().initWithFrame_(NSMakeRect(20, y + 40, W - 40, 1))
+        sep.setBoxType_(2)  # separator
+        v.addSubview_(sep)
+        cb = NSButton.alloc().initWithFrame_(NSMakeRect(18, y + 8, W - 40, 24))
+        cb.setButtonType_(NSButtonTypeSwitch)
+        cb.setTitle_("Mac の起動時に Haas-onLinK を自動で起動する")
+        cb.setFont_(NSFont.boldSystemFontOfSize_(13))
+        cb.setTarget_(t)
+        cb.setAction_("toggleLogin:")
+        v.addSubview_(cb)
+        self._login_cb = cb
+        self._login_note = label(
+            "Mac を起動するたびに使うなら、ここにチェックを入れてください。ログインした時に、メニューバーのマイクが"
+            "自動で出ます。あとからメニューの「ログイン時に自動で起動」で、いつでも変えられます。",
+            40, y - 34, W - 60, 40, size=11, color=NSColor.secondaryLabelColor(), wrap=True,
+        )
+        self._note = label("3つの許可がそろったら、[始める] を押してください。", 20, 52, W - 40, 20, size=12,
                            color=NSColor.secondaryLabelColor())
         button("終了", 20, 14, 90, "quit:")
-        button("今すぐ起動し直す", W - 20 - 170, 14, 170, "restart:")
+        self._start_btn = button("今すぐ起動し直す", W - 20 - 170, 14, 170, "restart:")
+        self.refresh_login()
         self._win = win
 
     def show(self) -> None:
@@ -304,9 +329,56 @@ class PermissionWindow:
             self.requested.add(act)
             log.info("asking for permission: mic")
             self._requests["mic"](lambda granted: log.info("microphone permission: %s", granted))
-        elif act == "done":
-            log.info("permissions ready; restarting")
-            self.finish(True)
+        elif act == "done" and not self.ready:
+            # Not restarted automatically: the user picks "open at login" first, then 「始める」.
+            log.info("permissions ready; waiting for start")
+            self.ready = True
+            if self._win is not None:
+                self._note.setStringValue_("準備ができました。自動で起動するかを選んで、[始める] を押してください。")
+                self._start_btn.setTitle_("始める")
+                self._start_btn.setKeyEquivalent_("\r")  # default button
+
+    # ---- open at login ----
+    def refresh_login(self) -> None:
+        if self._win is None and getattr(self, "_login_cb", None) is None:
+            return
+        try:
+            st = self._login("status")
+        except Exception as e:
+            log.exception("login item status failed")
+            st = LOGIN_DISABLED
+            self._login_note.setStringValue_(f"⚠ 状態を確認できませんでした: {e}")
+        from AppKit import NSControlStateValueOff, NSControlStateValueOn
+
+        if st == LOGIN_UNAVAILABLE:
+            self._login_cb.setEnabled_(False)
+            self._login_note.setStringValue_("ターミナルから起動している時は使えません(Haas-onLinK.app で起動した時に選べます)。")
+            return
+        self._login_cb.setState_(NSControlStateValueOn if st in (LOGIN_ENABLED, LOGIN_APPROVAL)
+                                 else NSControlStateValueOff)
+
+    def toggle_login(self, on: bool) -> None:
+        try:
+            st = self._login("on" if on else "off")
+        except Exception as e:
+            log.exception("login item change failed")
+            self._login_note.setStringValue_(f"⚠ 切り替えられませんでした: {e}")
+            self.refresh_login()
+            return
+        log.info("open at login: %s", st)
+        if st == LOGIN_APPROVAL:
+            self._login_note.setStringValue_(
+                "あと一歩です。開いたシステム設定の「ログイン時に開く」(または「バックグラウンドでの実行を許可」)で、"
+                "Haas-onLinK をオンにしてください。"
+            )
+            try:
+                self._login("settings")
+            except Exception:
+                log.exception("could not open login items settings")
+        elif st == LOGIN_ENABLED:
+            self._login_note.setStringValue_("✓ 登録しました。次に Mac にログインした時から、自動で起動します。")
+        else:
+            self._login_note.setStringValue_("自動では起動しません。使う時は Haas-onLinK をダブルクリックしてください。")
 
     def open(self, kind: str) -> None:
         if kind == "mic" and self._status["mic"]() == MIC_UNDETERMINED:
@@ -342,3 +414,33 @@ class PermissionWindow:
         self.show()
         self._app.run()
         return bool(self.result)
+
+
+# ---- open at login (SMAppService through the app's launcher) ----
+LOGIN_ENABLED, LOGIN_DISABLED, LOGIN_APPROVAL, LOGIN_UNAVAILABLE = (
+    "enabled", "disabled", "requires_approval", "unavailable",
+)
+
+
+def _launcher() -> str | None:
+    exe = os.environ.get("HAAS_ONLINK_APP_EXE", "")
+    return exe if running_as_app() and exe and os.path.exists(exe) else None
+
+
+def login_item(cmd: str = "status", runner=None) -> str:
+    """cmd: status / on / off / settings. Returns one of the LOGIN_* values; raises RuntimeError with
+    the reason when switching fails. Unavailable when not started from Haas-onLinK.app."""
+    import subprocess
+
+    exe = _launcher()
+    if exe is None:
+        return LOGIN_UNAVAILABLE
+    run = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=10))
+    p = run([exe, "--login-item", cmd])
+    out = (p.stdout or "").strip().splitlines()
+    line = out[-1] if out else ""
+    if line.startswith("error:") or p.returncode != 0:
+        raise RuntimeError(line[6:] if line.startswith("error:") else f"exit {p.returncode}")
+    if line == "not_found":
+        return LOGIN_DISABLED
+    return line if line in (LOGIN_ENABLED, LOGIN_DISABLED, LOGIN_APPROVAL) else LOGIN_DISABLED

@@ -332,6 +332,7 @@ def test_permission_window_walks_through_and_finishes():
         requests={"ax": lambda: asked.append("ax"), "listen": lambda: asked.append("listen"),
                   "mic": lambda cb=None: asked.append("mic")},
         opener=opened.append,
+        login_fn=lambda cmd: perm.LOGIN_UNAVAILABLE,
     )
     w.build()  # not shown
     w.tick()
@@ -345,4 +346,54 @@ def test_permission_window_walks_through_and_finishes():
     assert asked[-1] == "mic" and w.result is None
     st["mic"] = perm.MIC_GRANTED
     w.tick()
-    assert w.result is True
+    assert w.ready and w.result is None  # waits for 「始める」 so the user can pick open-at-login
+    assert not w._login_cb.isEnabled()  # not started from the .app
+
+
+def test_permission_window_login_checkbox():
+    from AppKit import NSApplication
+
+    from haas_onlink import permissions as perm
+
+    calls = []
+    state = {"v": perm.LOGIN_DISABLED}
+
+    def login(cmd):
+        calls.append(cmd)
+        if cmd == "on":
+            state["v"] = perm.LOGIN_APPROVAL
+        elif cmd == "off":
+            state["v"] = perm.LOGIN_DISABLED
+        return state["v"]
+
+    w = perm.PermissionWindow(NSApplication.sharedApplication(),
+                              status_fns={"ax": lambda: True, "listen": lambda: True, "mic": lambda: "granted"},
+                              requests={}, opener=lambda k: None, login_fn=login)
+    w.build()
+    assert w._login_cb.isEnabled() and w._login_cb.state() == 0
+    w.toggle_login(True)
+    assert calls[-2:] == ["on", "settings"] and "オン" in w._login_note.stringValue()
+    w.toggle_login(False)
+    assert calls[-1] == "off"
+
+
+def test_login_item_parses_launcher_output(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from haas_onlink import permissions as perm
+
+    assert perm.login_item("status") == perm.LOGIN_UNAVAILABLE  # not inside the .app
+    exe = tmp_path / "Haas-onLinK"
+    exe.write_text("")
+    monkeypatch.setenv(perm.APP_ENV, "1")
+    monkeypatch.setenv("HAAS_ONLINK_APP_EXE", str(exe))
+    seen = []
+
+    def runner(args, out="enabled\n", rc=0):
+        seen.append(args)
+        return SimpleNamespace(stdout=out, returncode=rc)
+
+    assert perm.login_item("on", runner) == perm.LOGIN_ENABLED and seen[-1] == [str(exe), "--login-item", "on"]
+    assert perm.login_item("status", lambda a: runner(a, "not_found\n")) == perm.LOGIN_DISABLED
+    with pytest.raises(RuntimeError, match="nope"):
+        perm.login_item("on", lambda a: runner(a, "error:nope\n", 1))
