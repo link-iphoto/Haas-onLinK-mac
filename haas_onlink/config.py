@@ -11,8 +11,16 @@ log = logging.getLogger("haas_onlink.config")
 
 from .paths import BUNDLED, BUNDLED_HAAS_ROOT, BUNDLED_MODEL_DIR, CONFIG_PATH, PROJECT_ROOT  # noqa: F401
 
-PANEL_POSITIONS = ("bottom-center", "bottom-left", "bottom-right", "top-center")
+PANEL_POSITIONS = ("caret", "bottom-center", "bottom-left", "bottom-right", "top-center")
 HOLD_KEYS = ("right_command", "right_option", "right_control")
+HOLD_KEY_LABELS = {"right_command": "右Command", "right_option": "右Option", "right_control": "右Control"}
+PANEL_POSITION_LABELS = [
+    ("caret", "入力位置の近く"),
+    ("bottom-center", "画面の下中央"),
+    ("bottom-left", "画面の左下"),
+    ("bottom-right", "画面の右下"),
+    ("top-center", "画面の上中央"),
+]
 
 # Remote-desktop clients (app name or bundle ID, exact match, case ignored). Names and IDs are the
 # publicly known ones; none of these apps was installed on the development Mac to check against.
@@ -43,7 +51,7 @@ class Config:
     double_tap_ms: int = 350
     max_record_seconds: int = 300
     max_backspace: int = 10
-    panel_position: str = "bottom-center"
+    panel_position: str = "caret"  # near the text cursor; or a fixed place on the screen
     log_text: bool = False
     # Custom vocabulary entries: "表記=読み,読み" (Haas Vocabulary.parse format)
     vocabulary: list[str] = field(default_factory=list)
@@ -56,7 +64,21 @@ class Config:
     passthrough_titles: list[str] = field(default_factory=lambda: list(DEFAULT_PASSTHROUGH_TITLES))
 
 
-def save_config_value(key: str, value: float, path: str | Path | None = None) -> None:
+def toml_literal(value: float | int | str | bool, as_int: bool = False) -> str:
+    """TOML literal for a top-level setting. bool before number (bool is an int subclass).
+    Numbers are written as floats unless as_int (the setting is an integer in Config)."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        if any(c in value for c in '"\\') or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+            raise ValueError("引用符・バックスラッシュ・制御文字を含む文字列は書き込めません")
+        return f'"{value}"'
+    if as_int:
+        return str(int(value))
+    return repr(float(value))
+
+
+def save_config_value(key: str, value: float | int | str | bool, path: str | Path | None = None) -> None:
     """Write `key = value` (top-level) into config.toml, preserving everything else.
 
     Only the first line starting with `key =` changes; it is appended when missing, and the file is
@@ -68,16 +90,18 @@ def save_config_value(key: str, value: float, path: str | Path | None = None) ->
     import tempfile
 
     p = Path(path) if path else CONFIG_PATH
-    new_line = f"{key} = {float(value)!r}"
+    default = getattr(Config(), key, None)
+    as_int = isinstance(default, int) and not isinstance(default, bool)
+    new_line = f"{key} = {toml_literal(value, as_int)}"
     if p.is_file():
         raw = p.read_bytes().decode("utf-8")
         nl = "\r\n" if "\r\n" in raw else "\n"
-        pat = re.compile(rf"^[ \t]*{re.escape(key)}[ \t]*=.*$", re.MULTILINE)
+        pat = re.compile(rf"^[ \t]*{re.escape(key)}[ \t]*=[^\r\n]*(?=\r?$)", re.MULTILINE)
         if pat.search(raw):
             text = pat.sub(lambda m: new_line, raw, count=1)
         else:
             sep = "" if raw.endswith("\n") or not raw else nl
-            text = raw + sep + nl + "# 語彙の効き(メニューバーのマイク →「語彙の効き」から変更)" + nl + new_line + nl
+            text = raw + sep + nl + "# 設定ウインドウから変更した設定" + nl + new_line + nl
     else:
         nl = "\n"
         text = "# Haas-onLinK 設定(config.example.toml を参照)" + nl + new_line + nl

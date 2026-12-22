@@ -169,6 +169,11 @@ class Controller:
         for act in self._detector.feed(ev):
             self._dispatch(act)
 
+    def set_hold_key(self, key_label: str, down_fn: Callable[[], bool] | None) -> None:
+        """New hold key: its label and 'is it physically down'. Call only while idle and released."""
+        self._key_label = key_label
+        self._rctrl_down_fn = down_fn
+
     @property
     def idle_and_released(self) -> bool:
         return self._state == State.IDLE and not self._detector.held

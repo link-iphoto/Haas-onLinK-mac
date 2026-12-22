@@ -16,13 +16,13 @@ import sys
 import threading
 import time
 
-from .config import load_config
+from .config import HOLD_KEY_LABELS, load_config
 from .logging_setup import LOG_DIR, setup_logging
 from .paths import CONFIG_PATH, DATA_DIR, ensure_user_config
 
 log = logging.getLogger("haas_onlink.app")
 
-KEY_LABELS = {"right_command": "右Command", "right_option": "右Option", "right_control": "右Control"}
+KEY_LABELS = HOLD_KEY_LABELS
 TAP_WATCHDOG_SECONDS = 1.0
 
 
@@ -136,6 +136,22 @@ def _copy_to_clipboard(text: str) -> None:
     pb.setString_forType_(text, NSPasteboardTypeString)
 
 
+def menu_entries(open_misdict, open_settings, copy_last, open_data, open_logs, login_toggle, quit_app) -> list:
+    """Menu bar menu, top to bottom (None = separator)."""
+    return [
+        ("誤変換辞書…", open_misdict),
+        ("設定…", open_settings),
+        None,
+        ("最後の結果をコピー", copy_last),
+        ("訂正データのフォルダを開く", open_data),
+        ("ログフォルダを開く", open_logs),
+        None,
+        ("ログイン時に自動で起動", login_toggle),
+        None,
+        ("終了", quit_app),
+    ]
+
+
 def main(argv=None) -> int:
     setup_logging()
     log.info("starting Haas-onLinK for Mac")
@@ -175,8 +191,10 @@ def main(argv=None) -> int:
         from .mac_input import can_post_events, modifiers_down, request_accessibility, send_edit
         from .misdict import MisrecognitionStore
         from .misdict_window import MisdictWindow, install_edit_menu
-        from .ui import VOCAB_MENU_TITLE, VOCAB_STRENGTH_LEVELS, Panel, Toggle, StatusIcon, UiHub
+        from .settings_window import SettingsWindow
+        from .ui import VOCAB_STRENGTH_LEVELS, Panel, Toggle, StatusIcon, UiHub
 
+        current = {"hold_key": cfg.hold_key, "position": cfg.panel_position}
         key_label = KEY_LABELS[cfg.hold_key]
         from . import permissions as perm
 
@@ -249,19 +267,73 @@ def main(argv=None) -> int:
         def get_strength() -> float:
             return cfg.vocab_alpha
 
-        def set_strength(alpha: float) -> None:
+        def save_setting(key: str, value) -> str | None:
+            """Save one setting to config.toml; a message for the window if that failed."""
+            try:
+                save_config_value(key, value)
+            except Exception as e:
+                log.exception("saving %s to config.toml failed", key)
+                msg = f"⚠ 設定の保存に失敗しました(この起動中だけ有効です): {e}"
+                refs["hub"].set_state("warn", msg)
+                return msg
+            return None
+
+        def set_strength(alpha: float) -> str | None:
             cfg.vocab_alpha = alpha
             engine.set_vocab_alpha(alpha)  # next recording; a running session keeps its vocabulary
             log.info("vocab_alpha set to %.1f", alpha)
-            try:
-                save_config_value("vocab_alpha", alpha)
-            except Exception as e:
-                log.exception("saving vocab_alpha to config.toml failed")
-                refs["hub"].set_state("warn", f"⚠ 設定の保存に失敗しました: {e}")
-                return
-            if refs["controller"].state == State.IDLE:  # never overwrite the recording display
+            err = save_setting("vocab_alpha", alpha)
+            if err is None and refs["controller"].state == State.IDLE:  # never overwrite the recording display
                 label = next((lab for lab, v in VOCAB_STRENGTH_LEVELS if v == alpha), f"{alpha:g}")
                 refs["hub"].set_state("idle", f"語彙の効き:{label}(次の録音から)")
+            return err
+
+        def get_hold_key() -> str:
+            return current["hold_key"]
+
+        def set_hold_key(name: str) -> str | None:
+            if name == current["hold_key"]:
+                return None
+            ctl = refs["controller"]
+            if not ctl.idle_and_released:
+                return "⚠ 録音中は録音キーを変更できません。録音が終わってから変えてください"
+            code = HOLD_KEYCODES[name]
+            label = KEY_LABELS[name]
+            tap.set_hold_key(name)
+            ctl.set_hold_key(label, PhysicalKey(code, HOLD_DEV_BITS[code]))
+            icon.set_key_label(label)
+            current["hold_key"] = name
+            log.info("hold_key set to %s", name)
+            err = save_setting("hold_key", name)
+            if err is None and ctl.state == State.IDLE and hub.engine_ready:
+                refs["hub"].set_state("idle", f"録音キーを{label}に変更しました(次の録音から)")
+            return err
+
+        def get_position() -> str:
+            return current["position"]
+
+        def set_position(name: str) -> str | None:
+            panel.set_position(name)
+            current["position"] = name
+            log.info("panel_position set to %s", name)
+            return save_setting("panel_position", name)
+
+        def open_settings() -> None:
+            win = refs.get("settings_window")
+            if win is None:
+                win = refs["settings_window"] = SettingsWindow(
+                    vocab_strength=(get_strength, set_strength),
+                    hold_key=(get_hold_key, set_hold_key),
+                    panel_position=(get_position, set_position),
+                    open_config=open_config,
+                    engine=engine,
+                    is_idle=lambda: controller.state == State.IDLE,
+                    engine_ready=lambda: hub.engine_ready,
+                    run_on_ui=hub.call,
+                    recorder_factory=lambda: Recorder(block_ms=50, device=cfg.input_device),
+                    device_name_fn=lambda: Recorder(device=cfg.input_device).device_name(),
+                )
+            win.show()
 
         login = {"state": perm.LOGIN_UNAVAILABLE}
         try:
@@ -297,19 +369,8 @@ def main(argv=None) -> int:
         )
         install_edit_menu(nsapp)
         icon = StatusIcon(
-            [
-                ("誤変換辞書…", open_misdict),
-                (VOCAB_MENU_TITLE, (get_strength, set_strength)),
-                None,
-                ("最後の結果をコピー", copy_last),
-                ("設定ファイルを開く…", open_config),
-                ("訂正データのフォルダを開く", open_dir(data_dir)),
-                ("ログフォルダを開く", open_dir(LOG_DIR)),
-                None,
-                ("ログイン時に自動で起動", Toggle(login_on, set_login)),
-                None,
-                ("終了", lambda: nsapp.terminate_(None)),
-            ],
+            menu_entries(open_misdict, open_settings, copy_last, open_dir(data_dir), open_dir(LOG_DIR),
+                         Toggle(login_on, set_login), lambda: nsapp.terminate_(None)),
             key_label,
             on_error=lambda title, e: refs["hub"].set_state("error", f"⚠ 「{title}」に失敗しました: {e}(ログ: {LOG_DIR})"),
         )
@@ -323,7 +384,7 @@ def main(argv=None) -> int:
             recorder=recorder,
             engine=engine,
             inserter_factory=lambda: LiveInserter(send_edit, modifiers_down, cfg.max_backspace),
-            guard=FocusGuard(),
+            guard=FocusGuard(on_anchor=hub.set_anchor),
             notifier=hub,
             rctrl_down_fn=PhysicalKey(hold_code, HOLD_DEV_BITS[hold_code]),
             rshift_down_fn=PhysicalKey(RSHIFT_KEYCODE, DEV_RSHIFT),
@@ -423,6 +484,8 @@ def main(argv=None) -> int:
             log.info("shutting down")
             try:
                 timer.invalidate()
+                if "settings_window" in refs:
+                    refs["settings_window"].close()  # closes a check's microphone
                 controller.shutdown()  # stops a recording; the microphone is closed
                 tap.stop()
                 front.stop()

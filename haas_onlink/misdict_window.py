@@ -80,6 +80,22 @@ def _controller_class():
     return HaasMisdictController
 
 
+def activate_app() -> None:
+    """Bring this menu-bar-only (accessory) app to the front so its window gets key presses.
+
+    It is not active when its menu bar menu is used. macOS 14+ activates cooperatively (only after
+    the user's own action, such as choosing the menu item); callers also use orderFrontRegardless()
+    so the window is on top even if the activation is declined.
+    """
+    from AppKit import NSApplication
+
+    app = NSApplication.sharedApplication()
+    if app.respondsToSelector_("activate"):
+        app.activate()  # macOS 14+
+    else:
+        app.activateIgnoringOtherApps_(True)
+
+
 def install_edit_menu(app) -> None:
     """Accessory apps have no main menu, so Cmd+C/V/X/A/Z would not work in text fields."""
     from AppKit import NSMenu, NSMenuItem
@@ -117,15 +133,13 @@ class MisdictWindow:
         return self._win is not None
 
     def show(self) -> None:
-        from AppKit import NSApplication
-
         if self._win is None:
             self._build()
         self.refresh()
         self._err.setStringValue_(getattr(self._store, "load_error", "") or "")
-        app = NSApplication.sharedApplication()
-        app.activateIgnoringOtherApps_(True)
+        activate_app()
         self._win.makeKeyAndOrderFront_(None)
+        self._win.orderFrontRegardless()
         self._win.makeFirstResponder_(self._wrong)
 
     # ---- construction ----

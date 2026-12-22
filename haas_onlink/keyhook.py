@@ -150,6 +150,12 @@ class KeyTap:
         self.errors = 0
         self.reenabled = 0
 
+    def set_hold_key(self, hold_key: str) -> None:
+        """Change the hold key (call only while idle and released). Single assignment: the tap
+        thread sees either the old or the new key code."""
+        self._hold = HOLD_KEYCODES[hold_key]
+        log.info("hold key changed (keycode %d)", self._hold)
+
     # ---- pure part (tested) ----
     def translate(self, etype: int, keycode: int, flags: int, user_data: int) -> list[KeyEvent]:
         import Quartz as Q

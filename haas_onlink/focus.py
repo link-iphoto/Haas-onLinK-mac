@@ -9,6 +9,7 @@ Password detection:
   browsers' password fields, and for Terminal's "Secure Keyboard Entry"). Fails closed.
 - The focused element's subrole is AXSecureTextField.
 Apps that expose no focused element (some Electron apps) are allowed when Secure Input is off.
+Our own app is never asked over AX (see AxProbe.target).
 """
 
 from __future__ import annotations
@@ -108,6 +109,11 @@ class AxProbe:
         if not pid:
             self._warn_once("nopid", "no frontmost application found")
             return None
+        if pid == os.getpid():
+            # Our own window (settings window's input check). AppKit answers AX requests on the
+            # main thread, so asking ourselves can stall until the timeout; and none of our
+            # fields is a password field. Guard by the app only.
+            return Target(pid, None)
         app = A.AXUIElementCreateApplication(pid)
         try:
             A.AXUIElementSetMessagingTimeout(app, AX_TIMEOUT)
@@ -126,6 +132,21 @@ class AxProbe:
         sub = self._attr(el, A.kAXSubroleAttribute)
         role = self._attr(el, A.kAXRoleAttribute)
         return sub == A.kAXSecureTextFieldSubrole or role == "AXSecureTextField"
+
+    def element_frame(self, el) -> tuple | None:
+        """(x, y, w, h) of the element on screen (AX coordinates: top-left origin), or None."""
+        if el is None:
+            return None
+        A = self._A
+        pos = self._attr(el, A.kAXPositionAttribute)
+        size = self._attr(el, A.kAXSizeAttribute)
+        if pos is None or size is None:
+            return None
+        ok1, pt = A.AXValueGetValue(pos, A.kAXValueCGPointType, None)
+        ok2, sz = A.AXValueGetValue(size, A.kAXValueCGSizeType, None)
+        if not (ok1 and ok2):
+            return None
+        return (round(pt.x), round(pt.y), round(sz.width), round(sz.height))
 
     def caret(self, el) -> tuple | None:
         """(x, y, w, h) of the selection/caret on screen, or None if the element does not say."""
@@ -153,8 +174,10 @@ class FocusGuard:
     since the last rebase_caret(); the controller then disables rewrite."""
 
     def __init__(self, password_interval: float = 0.25, clock=time.monotonic, probe=None,
-                 secure_fn=secure_input_enabled):
+                 secure_fn=secure_input_enabled, on_anchor=None):
         self._interval = password_interval
+        # on_anchor(caret, field): where the input is, for placing the panel (AX rects or None)
+        self._on_anchor = on_anchor
         self._clock = clock
         self._probe = probe
         self._secure = secure_fn
@@ -192,7 +215,10 @@ class FocusGuard:
             log.exception("AX target lookup failed")
             snap = None
         if snap is None:
+            self._report_anchor(None, None)
             return False, NO_TARGET
+        caret = self._safe_caret(snap.element)
+        self._report_anchor(snap.element, caret)
         why = self._password(snap.element)
         if why is not None:
             return False, PASSWORD if why == PASSWORD_CHECK_FAILED else why
@@ -202,8 +228,26 @@ class FocusGuard:
         self.target_hwnd = snap.pid
         self._last_pw = self._clock()
         self.caret_moved = False
-        self._caret = self._safe_caret(snap.element)
+        self._caret = caret
         return True, OK
+
+    def _report_anchor(self, el, caret) -> None:
+        """Tell the panel where the input is: the caret rect (when the app gives real bounds),
+        else the focused element's frame. Cheap: the caret was looked up anyway; the frame costs
+        two AX requests only when there is no caret rect. Never raises."""
+        if self._on_anchor is None:
+            return
+        try:
+            rect = caret if caret is not None and caret[3] > 0 else None  # (offset, 0, len, 0) = no bounds
+            field = None
+            if rect is None and el is not None:
+                try:
+                    field = self.probe.element_frame(el)
+                except Exception:
+                    log.debug("element frame lookup failed", exc_info=True)
+            self._on_anchor(rect, field)
+        except Exception:
+            log.debug("anchor report failed", exc_info=True)
 
     def check(self, force: bool = False) -> tuple[bool, str]:
         if self._snap is None:

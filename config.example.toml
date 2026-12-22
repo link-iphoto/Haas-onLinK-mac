@@ -21,6 +21,7 @@ input_device = ""
 
 # 録音に使うキー: "right_command"(右Command)/ "right_option"(右Option)/ "right_control"(右Control)
 # Windows のキーボードからリモートでつなぐ場合、右Ctrl は Mac に「右Control」として届く
+# メニューバーのマイク →「設定…」からも変えられる(選ぶとこの行が書き換わる。録音中は変えられない)
 hold_key = "right_command"
 
 # 録音キーを押した瞬間に録音を始める(押している間だけ録音。離すと入力)。
@@ -36,8 +37,8 @@ max_record_seconds = 300
 # リアルタイム挿入中に書き換えのために送る Backspace の上限。超えたら追記のみ
 max_backspace = 10
 
-# 状態パネルの位置: "bottom-center" / "bottom-left" / "bottom-right" / "top-center"
-panel_position = "bottom-center"
+# 状態パネルの位置: "caret"(入力位置の近く、標準)/ "bottom-center" / "bottom-left" / "bottom-right" / "top-center"(「設定…」からも変えられる)
+panel_position = "caret"
 
 # true にすると認識した文章をログへ書く(既定は書かない)
 log_text = false
@@ -50,7 +51,7 @@ log_text = false
 vocabulary = []
 
 # 語彙を優先する強さ。0 = 自動(登録数から決まる)。効きが弱ければ 3〜5 に上げる
-# メニューバーのマイク →「語彙の効き」からも変えられる(自動(標準)=0, 弱め=1, 強め=3, かなり強め=5。選ぶとこの行が書き換わる)
+# メニューバーのマイク →「設定…」からも変えられる(自動(標準)=0, 弱め=1, 強め=3, かなり強め=5。選ぶとこの行が書き換わる)
 # 語彙に入れた言葉は似た音を引き寄せる。強くしすぎると、普通の言葉まで語彙の言葉に化けることがある
 vocab_alpha = 0.0
 

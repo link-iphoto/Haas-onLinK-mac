@@ -28,7 +28,7 @@ def test_bad_values_fall_back(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('tap_ms = "x"\npanel_position = "middle"\n', encoding="utf-8")
     c = load_config(p)
-    assert c.tap_ms == 250 and c.panel_position == "bottom-center"
+    assert c.tap_ms == 250 and c.panel_position == "caret"
 
 
 def test_double_tap_clamped(tmp_path):

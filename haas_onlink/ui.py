@@ -41,7 +41,7 @@ TOOLTIPS = {
     "warn": "Haas-onLinK: 待機中",
     "error": "Haas-onLinK: エラー",
 }
-# (label, vocab_alpha) of the "語彙の効き" submenu (same as the Windows version)
+# (label, vocab_alpha) of "語彙の効き" in the settings window (same as the Windows version)
 VOCAB_STRENGTH_LEVELS: list[tuple[str, float]] = [
     ("自動(標準)", 0.0),
     ("弱め", 1.0),
@@ -49,10 +49,12 @@ VOCAB_STRENGTH_LEVELS: list[tuple[str, float]] = [
     ("かなり強め", 5.0),
 ]
 _ALPHA_TOL = 1e-6
-VOCAB_MENU_TITLE = "語彙の効き"
 
 TEXT_TAIL = 40
 PANEL_W, PANEL_H, MARGIN = 560, 74, 16
+GAP = 12  # between the caret / field and the panel
+ANCHOR_FRESH_SECONDS = 2.0  # an input position older than this is not used
+MAX_FIELD_COVER = 0.4  # a focused element bigger than this share of its screen is a whole document
 ERROR_ICON_SECONDS = 8.0
 
 
@@ -70,7 +72,7 @@ def is_custom_alpha(value: float) -> bool:
 
 
 def strength_menu_state(value: float) -> list[tuple[str, bool, bool]]:
-    """(title, checked, enabled) rows of the submenu; a disabled, checked "カスタム (x)" row first
+    """(title, checked, enabled) rows of the 語彙の効き choice; a disabled, checked "カスタム (x)" row first
     when the value is none of the levels."""
     rows = []
     if is_custom_alpha(value):
@@ -109,6 +111,106 @@ def panel_origin(visible: tuple[float, float, float, float], position: str,
     if position == "top-center":
         return x0 + (vw - w) / 2, y0 + vh - h - m
     return x0 + (vw - w) / 2, y0 + m
+
+
+# Rects below are (x, y, w, h). "AX" rects (Accessibility, window server) have a top-left origin at
+# the top-left of the primary screen, y growing downwards. Cocoa rects have a bottom-left origin at
+# the bottom-left of the primary screen, y growing upwards. screens: [(frame, visible_frame)] in
+# Cocoa coordinates, the primary screen first.
+def ax_to_cocoa(rect, primary_height: float) -> tuple[float, float, float, float]:
+    x, y, w, h = rect
+    return x, primary_height - y - h, w, h
+
+
+def _contains(frame, px: float, py: float) -> bool:
+    x, y, w, h = frame
+    return x <= px < x + w and y <= py < y + h
+
+
+def screen_index(screens, rect) -> int:
+    """Index of the screen holding the centre of `rect` (Cocoa); else the nearest screen."""
+    cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+    for i, (frame, _vis) in enumerate(screens):
+        if _contains(frame, cx, cy):
+            return i
+
+    def dist(frame) -> float:
+        x, y, w, h = frame
+        dx = max(x - cx, 0, cx - (x + w))
+        dy = max(y - cy, 0, cy - (y + h))
+        return dx * dx + dy * dy
+
+    return min(range(len(screens)), key=lambda i: dist(screens[i][0]))
+
+
+def place_near_anchor(anchor, visible, w: float = PANEL_W, h: float = PANEL_H,
+                      gap: float = GAP) -> tuple[float, float]:
+    """Panel origin (Cocoa) centred on the anchor, `gap` above it; below it when there is no room
+    above; kept inside `visible`."""
+    ax, ay, aw, ah = anchor
+    vx, vy, vw, vh = visible
+    x = ax + aw / 2 - w / 2
+    y = ay + ah + gap  # above (y grows upwards)
+    if y + h > vy + vh:
+        y = ay - gap - h  # below
+    x = max(vx, min(x, vx + vw - w))
+    y = max(vy, min(y, vy + vh - h))
+    return x, y
+
+
+def choose_origin(position: str, screens, caret=None, field=None, front=None,
+                  w: float = PANEL_W, h: float = PANEL_H, m: float = MARGIN,
+                  gap: float = GAP) -> tuple[float, float]:
+    """Where the panel goes. caret / field / front: AX rects of the caret, the focused element and
+    the front window (or None).
+
+    "caret": above the caret; else above the focused element (unless it covers more than
+    MAX_FIELD_COVER of its screen); else bottom-centre of the screen with the front window.
+    Fixed positions: on the screen with the front window.
+    """
+    if not screens:
+        return 0.0, 0.0
+    primary_h = screens[0][0][3]
+    if position == "caret":
+        for rect, is_field in ((caret, False), (field, True)):
+            if rect is None or rect[3] <= 0 or rect[2] < 0:
+                continue
+            r = ax_to_cocoa(rect, primary_h)
+            frame, vis = screens[screen_index(screens, r)]
+            if not _contains(frame, r[0] + r[2] / 2, r[1] + r[3] / 2):
+                continue  # off every screen: a bogus rect
+            if is_field and r[2] * r[3] > MAX_FIELD_COVER * frame[2] * frame[3]:
+                continue
+            return place_near_anchor(r, vis, w, h, gap)
+        position = "bottom-center"
+    idx = screen_index(screens, ax_to_cocoa(front, primary_h)) if front else 0
+    return panel_origin(screens[idx][1], position, w, h, m)
+
+
+def front_window_rect():
+    """AX-style rect of the frontmost normal window (window server; no AX request, no
+    permission needed for bounds), or None."""
+    import Quartz as Q
+
+    opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+    for win in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:
+        if win.get(Q.kCGWindowLayer, 1) == 0:
+            b = win.get(Q.kCGWindowBounds)
+            if b and b.get("Width", 0) > 1 and b.get("Height", 0) > 1:
+                return (b["X"], b["Y"], b["Width"], b["Height"])
+    return None
+
+
+def screen_list():
+    """[(frame, visible_frame)] of the screens (Cocoa), the primary screen first."""
+    from AppKit import NSScreen
+
+    out = []
+    for scr in NSScreen.screens() or []:
+        f, v = scr.frame(), scr.visibleFrame()
+        out.append(((f.origin.x, f.origin.y, f.size.width, f.size.height),
+                    (v.origin.x, v.origin.y, v.size.width, v.size.height)))
+    return out
 
 
 # ---- AppKit parts ----
@@ -163,7 +265,7 @@ def make_icon(state: str, size: float = 18.0):
 class Panel:
     """Status panel. All methods: main thread."""
 
-    def __init__(self, position: str = "bottom-center"):
+    def __init__(self, position: str = "caret", clock=time.monotonic):
         from AppKit import (
             NSBackingStoreBuffered, NSFont, NSMakeRect, NSPanel, NSStatusWindowLevel, NSTextField,
             NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowCollectionBehaviorFullScreenAuxiliary,
@@ -172,6 +274,8 @@ class Panel:
         )
 
         self._position = position
+        self._clock = clock
+        self._anchor: tuple | None = None  # (caret, field, time) from the last recording start
         p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, PANEL_W, PANEL_H),
             NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
@@ -211,17 +315,31 @@ class Panel:
         self._visible = False
         self._last_render = 0.0
 
+    def set_position(self, position: str) -> None:
+        """Applies the next time the panel appears (a visible panel moves now)."""
+        self._position = position
+        if self._visible:
+            self._place()
+
+    def set_anchor(self, caret, field) -> None:
+        """Where the input is (AX rects or None), reported at recording start. Used for the next
+        placement only, and only while fresh."""
+        self._anchor = (caret, field, self._clock())
+
     def set_state(self, state: str, message: str, now: float) -> None:
         if state == "hidden":
             self.hide()
             self._state, self._hide_at = "idle", None
             return
-        if state == "recording" and self._state != "recording":
+        starting = state == "recording" and self._state != "recording"
+        if starting:
             self._rec_start = now
             self._text = ""
         self._state, self._message = state, message
         self._hide_at = now + HIDE_AFTER[state] if state in HIDE_AFTER else None
         self._render(now)
+        if starting and self._visible:
+            self._place()  # a new recording: move to where the input is now
         self.show()
 
     def set_text(self, text: str, now: float) -> None:
@@ -240,15 +358,23 @@ class Panel:
         self._state_lbl.setTextColor_(_color(STATE_COLORS.get(self._state, (255, 255, 255))))
         self._text_lbl.setStringValue_(text_tail(self._text))
 
+    def _place(self) -> None:
+        caret = field = None
+        anchor, self._anchor = self._anchor, None
+        if anchor is not None and self._clock() - anchor[2] <= ANCHOR_FRESH_SECONDS:
+            caret, field = anchor[0], anchor[1]
+        try:
+            front = front_window_rect()
+        except Exception:
+            log.debug("front window lookup failed", exc_info=True)
+            front = None
+        screens = screen_list()
+        if screens:
+            self._win.setFrameOrigin_(choose_origin(self._position, screens, caret, field, front))
+
     def show(self) -> None:
         if not self._visible:
-            from AppKit import NSScreen
-
-            scr = NSScreen.mainScreen() or (NSScreen.screens() or [None])[0]
-            if scr is not None:
-                f = scr.visibleFrame()
-                x, y = panel_origin((f.origin.x, f.origin.y, f.size.width, f.size.height), self._position)
-                self._win.setFrameOrigin_((x, y))
+            self._place()
             self._win.orderFrontRegardless()  # shows without activating this app
             self._visible = True
 
@@ -306,8 +432,7 @@ def _menu_target_class():
 
 
 class StatusIcon:
-    """Menu bar icon and its menu. items: [(title, callable) or None for a separator, or
-    (VOCAB_MENU_TITLE, (get_alpha, set_alpha)) for the "語彙の効き" submenu]."""
+    """Menu bar icon and its menu. items: [(title, callable or Toggle) or None for a separator]."""
 
     def __init__(self, items: list, key_label: str, on_error=None):
         from AppKit import NSMenu, NSMenuItem, NSSquareStatusItemLength, NSStatusBar
@@ -326,9 +451,6 @@ class StatusIcon:
                 menu.addItem_(NSMenuItem.separatorItem())
                 continue
             title, fn = entry
-            if isinstance(fn, tuple):
-                menu.addItem_(self._strength_menu(title, *fn))
-                continue
             mi = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "fire:", "")
             mi.setTarget_(target)
             mi.setTag_(i)
@@ -354,40 +476,10 @@ class StatusIcon:
         self._state = ""
         self.set_state("loading")
 
-    def _strength_menu(self, title: str, get_alpha, set_alpha):
-        """Radio-style submenu; checks are rebuilt each time it opens (menuNeedsUpdate:)."""
-        from AppKit import NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem
-
-        handlers: dict = {"error": self._on_error}
-        target = _menu_target_class().alloc().initWithHandlers_(handlers)
-        sub = NSMenu.alloc().initWithTitle_(title)
-        sub.setAutoenablesItems_(False)
-        sub.setDelegate_(target)
-
-        def choose(v: float):
-            return lambda: set_alpha(v)
-
-        def refresh() -> None:
-            sub.removeAllItems()
-            for i, (label, checked, enabled) in enumerate(strength_menu_state(get_alpha())):
-                mi = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(label, "fire:" if enabled else None, "")
-                mi.setTarget_(target)
-                mi.setEnabled_(enabled)
-                mi.setState_(NSControlStateValueOn if checked else NSControlStateValueOff)
-                mi.setTag_(i)
-                sub.addItem_(mi)
-                handlers[i] = None
-                if enabled:
-                    level = next(v for lab, v in VOCAB_STRENGTH_LEVELS if lab == label)
-                    handlers[i] = choose(level)
-
-        handlers["refresh"] = refresh
-        refresh()
-        self._sub_target = target  # keep alive
-        self._sub_menu = sub
-        top = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
-        top.setSubmenu_(sub)
-        return top
+    def set_key_label(self, key_label: str) -> None:
+        self._key = key_label
+        state, self._state = self._state, ""
+        self.set_state(state)  # refresh the tooltip
 
     def set_state(self, state: str) -> None:
         state = icon_state(state)
@@ -436,6 +528,10 @@ class UiHub:
     def set_text(self, text: str) -> None:
         self._q.put(("text", text))
 
+    def set_anchor(self, caret, field) -> None:
+        """Input position for the panel (queued before the state that shows it)."""
+        self._q.put(("anchor", caret, field))
+
     def set_last_result(self, text: str) -> None:
         self.last_result = text
 
@@ -460,6 +556,8 @@ class UiHub:
                     self._icon_revert_at = now + ERROR_ICON_SECONDS if revert else None
                 elif item[0] == "text":
                     self.panel.set_text(item[1], now)
+                elif item[0] == "anchor":
+                    self.panel.set_anchor(item[1], item[2])
                 else:
                     item[1]()
             except Exception:

@@ -1,9 +1,10 @@
-"""ASR engine wrapper around the official Haas ONNX code (streaming sessions only)."""
+"""ASR engine wrapper around the official Haas ONNX code (streaming sessions and one-shot)."""
 
 from __future__ import annotations
 
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Protocol
@@ -23,8 +24,38 @@ class AsrSession(Protocol):
 
 class AsrEngine(Protocol):
     def load(self) -> None: ...
+    def transcribe(self, audio: np.ndarray) -> str:
+        """One-shot (offline) recognition. Serialized: the recording thread and the speed check
+        may call it at the same time."""
+        if self._tr is None:
+            raise RuntimeError("engine not loaded")
+        x = np.asarray(audio, dtype=np.float32)
+        if x.size < self.MIN_OFFLINE_SAMPLES:
+            return ""
+        with self._offline_lock:
+            text = self._tr.transcribe(x, mode=self.mode, vocabulary=self._vocab)
+            self._offline_ready = True
+        return text
+
+    @property
+    def offline_ready(self) -> bool:
+        return self._offline_ready
+
+    def prepare_offline(self) -> None:
+        """Load the offline encoder ahead of time. Idempotent; never raises."""
+        if self._offline_ready or self._tr is None:
+            return
+        try:
+            t0 = time.perf_counter()
+            self.transcribe(np.zeros(8000, dtype=np.float32))
+            log.info("offline recognizer ready in %.2fs", time.perf_counter() - t0)
+        except Exception:
+            log.exception("could not prepare the offline recognizer")
+
     def warmup(self) -> None: ...
     def new_session(self) -> AsrSession: ...
+    def transcribe(self, audio: np.ndarray) -> str: ...
+    def prepare_offline(self) -> None: ...
 
 
 class _StreamSession:
@@ -47,7 +78,14 @@ class _StreamSession:
 
 
 class HaasStreamEngine:
-    """Never calls tr.transcribe(): that would load the offline encoder (double memory)."""
+    """Streaming sessions, plus one-shot transcribe() (speed check, live preview off).
+
+    The offline encoder (encoder.onnx) is loaded only on the first transcribe() call (about 1 s and
+    0.6 GB more memory), so it costs nothing while only streaming is used. Once loaded it stays
+    until the app quits.
+    """
+
+    MIN_OFFLINE_SAMPLES = 1600  # 0.1 s at 16 kHz
 
     def __init__(
         self,
@@ -66,6 +104,8 @@ class HaasStreamEngine:
         self.vocab_alpha = vocab_alpha
         self._vocab = None
         self._tr = None
+        self._offline_lock = threading.Lock()
+        self._offline_ready = False
 
     def load(self) -> None:
         asr_dir = self.haas_root / "Haas-ASR"
@@ -113,6 +153,34 @@ class HaasStreamEngine:
         return _StreamSession(
             self._tr.make_stream_session(mode=self.mode, vocabulary=self._vocab)
         )
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        """One-shot (offline) recognition. Serialized: the recording thread and the speed check
+        may call it at the same time."""
+        if self._tr is None:
+            raise RuntimeError("engine not loaded")
+        x = np.asarray(audio, dtype=np.float32)
+        if x.size < self.MIN_OFFLINE_SAMPLES:
+            return ""
+        with self._offline_lock:
+            text = self._tr.transcribe(x, mode=self.mode, vocabulary=self._vocab)
+            self._offline_ready = True
+        return text
+
+    @property
+    def offline_ready(self) -> bool:
+        return self._offline_ready
+
+    def prepare_offline(self) -> None:
+        """Load the offline encoder ahead of time. Idempotent; never raises."""
+        if self._offline_ready or self._tr is None:
+            return
+        try:
+            t0 = time.perf_counter()
+            self.transcribe(np.zeros(8000, dtype=np.float32))
+            log.info("offline recognizer ready in %.2fs", time.perf_counter() - t0)
+        except Exception:
+            log.exception("could not prepare the offline recognizer")
 
     def warmup(self) -> None:
         t0 = time.perf_counter()
