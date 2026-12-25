@@ -318,6 +318,22 @@ def main(argv=None) -> int:
             log.info("panel_position set to %s", name)
             return save_setting("panel_position", name)
 
+        def get_live_preview() -> bool:
+            return refs["controller"].live_preview
+
+        def set_live_preview(on: bool) -> str | None:
+            ctl = refs["controller"]
+            ctl.set_live_preview(on)  # from the next recording
+            cfg.live_preview = bool(on)
+            if not on and hub.engine_ready:  # else load_engine prepares it
+                prepare_offline_in_background()
+            log.info("live_preview set to %s", on)
+            return save_setting("live_preview", bool(on))
+
+        def prepare_offline_in_background() -> None:
+            """Load the one-shot recognizer once (about 1 s, 0.7 GB); never raises, never unloads."""
+            threading.Thread(target=engine.prepare_offline, name="offline-load", daemon=True).start()
+
         def open_settings() -> None:
             win = refs.get("settings_window")
             if win is None:
@@ -325,6 +341,7 @@ def main(argv=None) -> int:
                     vocab_strength=(get_strength, set_strength),
                     hold_key=(get_hold_key, set_hold_key),
                     panel_position=(get_position, set_position),
+                    live_preview=(get_live_preview, set_live_preview),
                     open_config=open_config,
                     engine=engine,
                     is_idle=lambda: controller.state == State.IDLE,
@@ -400,6 +417,7 @@ def main(argv=None) -> int:
             ime=MacIme(),
             while_waiting=run_main_tasks,
             key_label=key_label,
+            live_preview=cfg.live_preview,
         )
         refs["controller"] = controller
 
@@ -434,6 +452,8 @@ def main(argv=None) -> int:
             hub.set_state("idle", f"準備完了({key_label}を押している間だけ録音、素早く2回でハンズフリー)")
             if config_warning:
                 hub.set_state("warn", config_warning)
+            if not controller.live_preview:
+                engine.prepare_offline()  # this thread; once, never raises
 
         threading.Thread(target=load_engine, name="engine-load", daemon=True).start()
 

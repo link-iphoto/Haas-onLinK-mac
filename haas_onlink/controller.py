@@ -8,6 +8,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
+from types import SimpleNamespace
 from typing import Callable, Protocol
 
 import numpy as np
@@ -51,6 +52,10 @@ REWRITE_OFF_MSG = "⚠ 入力欄を直接操作したため訂正できません
 BLOCKED_MSG = "入力を送れませんでした。メニューバーの「最後の結果をコピー」を使ってください"
 
 
+def _concat(chunks: list) -> np.ndarray:
+    return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+
+
 @dataclass
 class _Carry:
     tail: str
@@ -85,8 +90,11 @@ class Controller:
         correction_log=None,
         misdict=None,
         key_label: str = "右Command",
+        live_preview: bool = True,
     ):
         self._key_label = key_label
+        # False: push-to-talk only records while held and recognizes once on release
+        self._live_preview = live_preview
         self._misdict = misdict
         self._mis_entries: tuple = ()
         self._recent: deque = deque(maxlen=10)
@@ -168,6 +176,14 @@ class Controller:
                 self._carry = None  # the user typed: the previous result is no longer at the caret
         for act in self._detector.feed(ev):
             self._dispatch(act)
+
+    @property
+    def live_preview(self) -> bool:
+        return self._live_preview
+
+    def set_live_preview(self, on: bool) -> None:
+        """Applies from the next recording."""
+        self._live_preview = bool(on)
 
     def set_hold_key(self, key_label: str, down_fn: Callable[[], bool] | None) -> None:
         """New hold key: its label and 'is it physically down'. Call only while idle and released."""
@@ -519,6 +535,19 @@ class Controller:
             except Exception:
                 log.exception("notifier failed")
 
+    def _transcribe_or_stream(self, audio: np.ndarray) -> str:
+        """One-shot recognition; if it fails (e.g. not enough memory for the offline recognizer),
+        recognize the same audio with a streaming session so nothing is lost."""
+        try:
+            return self._engine.transcribe(audio)
+        except Exception:
+            log.exception("one-shot recognition failed; falling back to streaming")
+        s = self._engine.new_session()
+        for i in range(0, len(audio), 1600):
+            s.push(audio[i:i + 1600])
+            s.process()
+        return s.flush()
+
     def _record_and_finalize(self, t_start: float) -> str:
         self._recorder.start()
         if self._key_down_t is not None:
@@ -528,7 +557,21 @@ class Controller:
                 "recording",
                 "● 録音中(離すと入力)" if self._mode == MODE_PTT else f"● ハンズフリー録音中({self._key_label}で停止)",
             )
-        session = self._session = self._engine.new_session()
+        mode = self._mode
+        # Push-to-talk without live preview: only record now, recognize once on release.
+        offline = mode == MODE_PTT and not self._live_preview
+        session = self._session = None if offline else self._engine.new_session()
+        main_audio: list = []  # offline only
+        segments: list = []  # offline only: one audio list per right-Shift press
+        segment = None  # offline only: the list being filled while right Shift is held
+
+        def collect(chunk) -> None:
+            if segment is not None:
+                segment.append(chunk)
+                main_audio.append(np.zeros_like(chunk))  # silence keeps word boundaries
+            else:
+                main_audio.append(chunk)
+
         inserter = self._inserter = self._inserter_factory()
         seed = self._prefix
         edit = self._edit = EditBuffer(seed)
@@ -539,7 +582,6 @@ class Controller:
         self._deferred = []
         self._pairs = []
         old_carry = self._carry
-        mode = self._mode
         corr = None  # correction session (only while right Shift is held)
         ext_pending = False
         rebase = getattr(self._guard, "rebase_caret", None)
@@ -554,6 +596,24 @@ class Controller:
                 break
             chunk = self._recorder.read(0.05)
             want = self._rshift_held
+            if offline:
+                if want and segment is None:
+                    segment = []
+                    segments.append(segment)
+                    self._notifier.set_text("✎ 訂正の言葉を聞いています")
+                elif not want and segment is not None:
+                    segment = None
+                    self._notifier.set_text("")
+                    self._say("✎ 訂正は離した時に反映します")
+                if chunk is not None and len(chunk):
+                    collect(chunk)
+                if self._user_typed.is_set() and inserter.rewrite_allowed:
+                    inserter.disable_rewrite()
+                ok, why = self._guard.check()
+                if not ok:
+                    self.request_stop(why)
+                    break
+                continue
             if want and corr is None:
                 corr = self._engine.new_session()
             elif not want and corr is not None:
@@ -635,6 +695,9 @@ class Controller:
             if chunk is None:
                 break
             if len(chunk):
+                if offline:
+                    collect(chunk)
+                    continue
                 if corr is not None:
                     corr.push(chunk)
                     corr.process()
@@ -642,7 +705,12 @@ class Controller:
                 else:
                     session.push(chunk)
                 session.process()
-        final_raw = session.flush()
+        if offline:
+            final_raw = "" if reason == "abort" else self._transcribe_or_stream(_concat(main_audio))
+            # kept for _save_partial_result() if recognizing a correction fails below
+            self._session = SimpleNamespace(text=final_raw)
+        else:
+            final_raw = session.flush()
         if self._mis_entries:
             final_raw, n_mis = apply_dictionary(final_raw, self._mis_entries)
             if n_mis:
@@ -655,7 +723,21 @@ class Controller:
             ext_pending = ext_pending or applied
             stop_warn = msg if msg.startswith("⚠") else ""
         corr = None
-        if mode == MODE_PTT and self._pairs:
+        if offline and reason != "abort":
+            # Corrections are applied to the whole final text, so if the wrong word occurs again
+            # after the point of the correction, the last occurrence is chosen (a known limit).
+            for seg in segments:
+                try:
+                    utter = self._engine.transcribe(_concat(seg))
+                except Exception:
+                    log.exception("recognizing a correction failed; keeping the text without it")
+                    stop_warn = "⚠ 訂正の言葉を認識できませんでした"
+                    continue
+                applied, msg = self._apply_correction(utter, edit, inserter, final_raw, mode)
+                ext_pending = ext_pending or applied
+                if msg.startswith("⚠"):
+                    stop_warn = msg
+        if mode == MODE_PTT and not offline and self._pairs:
             edit = self._rebuild_edit(edit, final_raw, inserter)
         final = edit.display(final_raw)
         k = self._corr_count

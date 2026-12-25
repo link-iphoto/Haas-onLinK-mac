@@ -53,6 +53,8 @@ class Config:
     max_backspace: int = 10
     panel_position: str = "caret"  # near the text cursor; or a fixed place on the screen
     log_text: bool = False
+    # False: push-to-talk only records while held and recognizes once on release (one-shot)
+    live_preview: bool = True
     # Custom vocabulary entries: "表記=読み,読み" (Haas Vocabulary.parse format)
     vocabulary: list[str] = field(default_factory=list)
     vocab_alpha: float = 0.0  # boost strength; 0 = automatic

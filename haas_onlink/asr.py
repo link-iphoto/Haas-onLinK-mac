@@ -24,38 +24,12 @@ class AsrSession(Protocol):
 
 class AsrEngine(Protocol):
     def load(self) -> None: ...
-    def transcribe(self, audio: np.ndarray) -> str:
-        """One-shot (offline) recognition. Serialized: the recording thread and the speed check
-        may call it at the same time."""
-        if self._tr is None:
-            raise RuntimeError("engine not loaded")
-        x = np.asarray(audio, dtype=np.float32)
-        if x.size < self.MIN_OFFLINE_SAMPLES:
-            return ""
-        with self._offline_lock:
-            text = self._tr.transcribe(x, mode=self.mode, vocabulary=self._vocab)
-            self._offline_ready = True
-        return text
-
-    @property
-    def offline_ready(self) -> bool:
-        return self._offline_ready
-
-    def prepare_offline(self) -> None:
-        """Load the offline encoder ahead of time. Idempotent; never raises."""
-        if self._offline_ready or self._tr is None:
-            return
-        try:
-            t0 = time.perf_counter()
-            self.transcribe(np.zeros(8000, dtype=np.float32))
-            log.info("offline recognizer ready in %.2fs", time.perf_counter() - t0)
-        except Exception:
-            log.exception("could not prepare the offline recognizer")
-
     def warmup(self) -> None: ...
     def new_session(self) -> AsrSession: ...
     def transcribe(self, audio: np.ndarray) -> str: ...
     def prepare_offline(self) -> None: ...
+    @property
+    def offline_ready(self) -> bool: ...
 
 
 class _StreamSession:
@@ -81,7 +55,7 @@ class HaasStreamEngine:
     """Streaming sessions, plus one-shot transcribe() (speed check, live preview off).
 
     The offline encoder (encoder.onnx) is loaded only on the first transcribe() call (about 1 s and
-    0.6 GB more memory), so it costs nothing while only streaming is used. Once loaded it stays
+    0.7 GB more memory), so it costs nothing while only streaming is used. Once loaded it stays
     until the app quits.
     """
 
@@ -105,6 +79,7 @@ class HaasStreamEngine:
         self._vocab = None
         self._tr = None
         self._offline_lock = threading.Lock()
+        self._prepare_lock = threading.Lock()  # one preparation at a time
         self._offline_ready = False
 
     def load(self) -> None:
@@ -172,15 +147,22 @@ class HaasStreamEngine:
         return self._offline_ready
 
     def prepare_offline(self) -> None:
-        """Load the offline encoder ahead of time. Idempotent; never raises."""
+        """Load the offline encoder ahead of time. Idempotent; never raises. A call made while
+        another preparation runs returns at once (that one does the work)."""
         if self._offline_ready or self._tr is None:
             return
+        if not self._prepare_lock.acquire(blocking=False):
+            return
         try:
+            if self._offline_ready:
+                return
             t0 = time.perf_counter()
             self.transcribe(np.zeros(8000, dtype=np.float32))
             log.info("offline recognizer ready in %.2fs", time.perf_counter() - t0)
         except Exception:
             log.exception("could not prepare the offline recognizer")
+        finally:
+            self._prepare_lock.release()
 
     def warmup(self) -> None:
         t0 = time.perf_counter()
