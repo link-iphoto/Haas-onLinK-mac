@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 
 APP_NAME = "Haas-onLinK"
 BUNDLE_ID = "local.haas-onlink.mac"  # local identifier, not a real organization's
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 MIN_MACOS = "14.0"
 SIGN_IDENTITY = "Haas-onLinK Local Signing"
 
